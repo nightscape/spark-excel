@@ -35,7 +35,7 @@ jobs:
 
       - name: Determine Version
         id: version
-        uses: paulhatch/semantic-version@v6.0.4
+        uses: paulhatch/semantic-version@v6.0.7
         with:
           tag_prefix: "v"
           major_pattern: "(MAJOR)"
