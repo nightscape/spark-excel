@@ -4,8 +4,13 @@ on:
   pull_request:
     branches: ['**', '!update/**', '!pr/**']
   push:
-    branches: ['**', '!update/**', '!pr/**']
+    branches: [main]
     tags: [v*]
+  workflow_call:
+    inputs:
+      release_version:
+        type: string
+        required: true
 
 env:
   PGP_PASSPHRASE: ${{ secrets.PGP_PASSPHRASE }}
@@ -14,6 +19,7 @@ env:
   SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
   PGP_SECRET: ${{ secrets.PGP_SECRET }}
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  CURL_CMD: curl --retry 8
 
 jobs:
   prepare:
@@ -23,13 +29,13 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Determine Version
         id: version
-        uses: paulhatch/semantic-version@v6.0.2
+        uses: paulhatch/semantic-version@v6.0.4
         with:
           tag_prefix: "v"
           major_pattern: "(MAJOR)"
@@ -41,10 +47,11 @@ jobs:
 
       - name: Generate matrix
         id: set-matrix
+        shell: bash
         run: |
           echo -n "matrix=" >> $GITHUB_OUTPUT
           ./mill resolve "spark-excel[_,_]" | \
-          jq -Rsc 'split("\n") | map(capture("spark-excel\\[(?<scala>[^,]+),(?<spark>[^\\]]+)\\]") | select(.)) | {include: .}' >> $GITHUB_OUTPUT
+          jq -Rsc 'split("\n") | map(capture("^spark-excel\\.(?<scala>[0-9_]+)\\.(?<spark>[0-9_]+)$") | map_values(gsub("_"; "."))) | if length == 0 then error("no spark-excel cross modules found") else {include: .} end' >> $GITHUB_OUTPUT
 
   build:
     needs: prepare
@@ -55,47 +62,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout current branch (full)
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Download Java (temurin@11)
-        id: download-java-temurin-11
-        if: ${{ !startsWith(matrix.spark, '4.') }}
-        uses: typelevel/download-java@v2
-        with:
-          distribution: temurin
-          java-version: 11
-
       - name: Download Java (temurin@17)
         id: download-java-temurin-17
-        if: ${{ startsWith(matrix.spark, '4.') }}
         uses: typelevel/download-java@v2
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Java (temurin@11)
-        if: ${{ !startsWith(matrix.spark, '4.') }}
-        uses: actions/setup-java@v5
-        with:
-          distribution: jdkfile
-          java-version: 11
-          jdkFile: ${{ steps.download-java-temurin-11.outputs.jdkFile }}
-
       - name: Setup Java (temurin@17)
-        if: ${{ startsWith(matrix.spark, '4.') }}
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: jdkfile
           java-version: 17
           jdkFile: ${{ steps.download-java-temurin-17.outputs.jdkFile }}
 
       - name: Cache mill
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.mill
+            ~/.cache/mill
             ~/.ivy2/cache
             ~/.coursier/cache/v1
             ~/.cache/coursier/v1
@@ -104,11 +94,9 @@ jobs:
           key: ${{ runner.os }}-mill-cache-v2-${{ hashFiles('**/*.mill') }}-${{ hashFiles('project/build.properties') }}
 
       - name: Test
-        run: |
-          if [[ "${{ matrix.spark }}" == 4.* ]]; then
-            export JAVA_OPTS="--add-opens java.base/sun.nio.ch=ALL-UNNAMED --add-opens java.base/java.nio=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/sun.util.calendar=ALL-UNNAMED"
-          fi
-          ./mill spark-excel[${{ matrix.scala }},${{ matrix.spark }}].test
+        env:
+          JAVA_OPTS: "--add-opens java.base/sun.nio.ch=ALL-UNNAMED --add-opens java.base/java.nio=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/sun.util.calendar=ALL-UNNAMED"
+        run: ./mill spark-excel[${{ matrix.scala }},${{ matrix.spark }}].test
 
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6
@@ -137,7 +125,7 @@ jobs:
   publish:
     name: Publish Artifacts
     needs: [prepare, build]
-    if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
+    if: inputs.release_version != '' || (github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'))
     strategy:
       matrix:
         os: [ubuntu-latest]
@@ -146,7 +134,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout current branch (full)
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -160,17 +148,18 @@ jobs:
 
       - name: Setup Java (temurin@17)
         if: matrix.java == 'temurin@17'
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: jdkfile
           java-version: 17
           jdkFile: ${{ steps.download-java-temurin-17.outputs.jdkFile }}
 
       - name: Cache mill
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.mill
+            ~/.cache/mill
             ~/.ivy2/cache
             ~/.coursier/cache/v1
             ~/.cache/coursier/v1
@@ -188,10 +177,13 @@ jobs:
       - name: Publish
         env:
           PREPARED_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
           JAVA_OPTS: "--add-opens java.base/sun.nio.ch=ALL-UNNAMED --add-opens java.base/java.nio=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/sun.util.calendar=ALL-UNNAMED"
         run: |
           export GPG_TTY=$(tty)
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            export VERSION="$RELEASE_VERSION"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             export VERSION="${GITHUB_REF_NAME#v}"
           else
             export VERSION="$PREPARED_VERSION"

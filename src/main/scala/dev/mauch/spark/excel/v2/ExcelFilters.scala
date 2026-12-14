@@ -16,29 +16,8 @@
 
 package dev.mauch.spark.excel.v2
 
-import com.eed3si9n.ifdef.ifdef
 import org.apache.spark.sql.sources
 import org.apache.spark.sql.types.StructType
 
-/** Wrapping the API change between spark 3.0 vs 3.1 */
-@ifdef("filterHandling:CsvBased")
-class ExcelFilters(filters: Seq[sources.Filter], requiredSchema: StructType)
-    extends org.apache.spark.sql.catalyst.csv.CSVFilters(filters, requiredSchema) {}
-
-@ifdef("filterHandling:Structured")
 class ExcelFilters(filters: Seq[sources.Filter], requiredSchema: StructType)
     extends org.apache.spark.sql.catalyst.OrderedFilters(filters, requiredSchema) {}
-
-object ExcelFilters {
-  @ifdef("filterHandling:CsvBased")
-  def pushedFilters(filters: Array[sources.Filter], schema: StructType): Array[sources.Filter] = {
-    import org.apache.spark.sql.catalyst.csv.CSVFilters
-    CSVFilters.pushedFilters(filters, schema)
-  }
-
-  @ifdef("filterHandling:Structured")
-  def pushedFilters(filters: Array[sources.Filter], schema: StructType): Array[sources.Filter] = {
-    import org.apache.spark.sql.catalyst.StructFilters
-    StructFilters.pushedFilters(filters, schema)
-  }
-}

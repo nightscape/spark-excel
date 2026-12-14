@@ -16,7 +16,6 @@
 
 package dev.mauch.spark.excel.v2
 
-import com.eed3si9n.ifdef.{ifdef, ifndef}
 import org.apache.spark.unsafe.types.UTF8String
 import org.apache.spark.sql.catalyst.util._
 import java.time.ZoneId
@@ -24,24 +23,14 @@ import org.apache.spark.sql.catalyst.util.TimestampFormatter
 
 trait ExcelDateTimeStringUtils {
 
-  @ifdef("legacyTimestampStringCleaning")
-  private def prepareTimestampString(v: String): UTF8String =
-    UTF8String.fromString(DateTimeUtils.cleanLegacyTimestampStr(v))
-
-  @ifndef("legacyTimestampStringCleaning")
   private def prepareTimestampString(v: String): UTF8String =
     DateTimeUtils.cleanLegacyTimestampStr(UTF8String.fromString(v))
 
   def stringToTimestamp(v: String, zoneId: ZoneId): Option[Long] =
     DateTimeUtils.stringToTimestamp(prepareTimestampString(v), zoneId)
 
-  @ifndef("stringToDateZoneIdSupport")
   def stringToDate(v: String, zoneId: ZoneId): Option[Int] =
     DateTimeUtils.stringToDate(prepareTimestampString(v))
-
-  @ifdef("stringToDateZoneIdSupport")
-  def stringToDate(v: String, zoneId: ZoneId): Option[Int] =
-    DateTimeUtils.stringToDate(prepareTimestampString(v), zoneId)
 
   def extractTimeZone(zoneId: ZoneId): ZoneId = zoneId
 
@@ -56,14 +45,6 @@ trait ExcelDateTimeStringUtils {
     )
   }
 
-  @ifdef("dateFormatter:WithZoneId")
-  def getDateFormatter(options: ExcelOptions): DateFormatter = {
-    import org.apache.spark.sql.catalyst.util.LegacyDateFormats.FAST_DATE_FORMAT
-    import org.apache.spark.sql.catalyst.util.DateFormatter
-    DateFormatter(options.dateFormat, options.zoneId, options.locale, legacyFormat = FAST_DATE_FORMAT, isParsing = true)
-  }
-
-  @ifndef("dateFormatter:WithZoneId")
   def getDateFormatter(options: ExcelOptions): DateFormatter = {
     import org.apache.spark.sql.catalyst.util.LegacyDateFormats.FAST_DATE_FORMAT
     import org.apache.spark.sql.catalyst.util.DateFormatter

@@ -18,7 +18,8 @@ Help is very welcome e.g. in the following areas:
 
 ## Requirements
 
-This library requires Spark 3.0+.
+This library requires Spark 3.3+ and Java 17+ (Apache POI 6 needs Java 17).
+The last release supporting Spark 3.0–3.2 and Java 11 is 0.34.x.
 
 For a list of Spark versions that are automatically tested, see [build.mill](build.mill)
 For more detail, please refer to project CI: [ci.yml](https://github.dev/mauch/spark-excel/blob/main/.github/workflows/ci.yml#L10)
@@ -247,8 +248,7 @@ spark.read
 
 
 Because folders are supported you can read/write from/to a "partitioned" folder structure, just
-the same way as csv or parquet. Note that writing partitioned structures is only
-available for spark >=3.0.1
+the same way as csv or parquet.
 
 ````scala
 dataFrame.write
