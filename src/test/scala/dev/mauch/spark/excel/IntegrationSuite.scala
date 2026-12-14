@@ -19,7 +19,7 @@ package dev.mauch.spark.excel
 import cats.Monoid
 import dev.mauch.spark.DataFrameSuiteBase
 import org.apache.poi.ss.util.CellReference
-import org.apache.spark.sql.functions.{col, lit}
+import org.apache.spark.sql.functions.{abs, col, lit, when}
 import org.apache.spark.sql.types._
 import org.apache.spark.sql.{DataFrame, SaveMode}
 import org.scalacheck.Shrink
@@ -31,6 +31,7 @@ import spoiwo.model.{Cell, CellRange, Row => SRow, Sheet, Table => STable}
 import spoiwo.natures.xlsx.Model2XlsxConversions._
 
 import java.io.{File, FileOutputStream}
+import java.sql.{Date, Timestamp}
 import scala.collection.compat._
 import scala.util.Random
 
@@ -39,7 +40,8 @@ abstract class IntegrationSuite(implementation: String)
     with ScalaCheckPropertyChecks
     with DataFrameSuiteBase
     with Matchers
-    with Generators {
+    with Generators
+    with PropertyChecksWithExamples {
   import spark.implicits._
 
   implicit def shrinkOnlyNumberOfRows[A]: Shrink[List[A]] = Shrink.shrinkContainer[List, A]
@@ -79,6 +81,37 @@ abstract class IntegrationSuite(implementation: String)
           case t: DataType => t
         })
       }
+  }
+
+  // excerptSize is 10: the first 10 rows make aBigDecimal an IntegerType column that the 11th row overflows.
+  val integralExcerptThenOverflow: List[ExampleData] = {
+    val row = ExampleData(
+      false,
+      None,
+      0,
+      None,
+      0,
+      None,
+      0,
+      None,
+      0L,
+      None,
+      0f,
+      None,
+      0.0,
+      None,
+      BigDecimal(0),
+      None,
+      java.math.BigDecimal.ZERO,
+      None,
+      "a",
+      None,
+      new Timestamp(0),
+      None,
+      new Date(0),
+      None
+    )
+    List.fill(10)(row) :+ row.copy(aByte = 1, aBigDecimal = BigDecimal("-52210123704434.625"))
   }
 
   def runTests(maxRowsInMemory: Option[Int], maxByteArraySize: Option[Int] = None): Unit = {
@@ -123,7 +156,13 @@ abstract class IntegrationSuite(implementation: String)
       // Cast original columns to match the inferred schema types directly,
       // avoiding .rdd conversion which causes encoding errors on Spark 4
       val expected = inferred.schema.foldLeft(original) { case (df, field) =>
-        df.withColumn(field.name, df(field.name).cast(field.dataType))
+        val (from, to) = (df(field.name), df(field.name).cast(field.dataType))
+        // A value beyond the range of a type inferred from the excerpt cannot be read, so it is a malformed (null) cell.
+        val read = (df.schema(field.name).dataType, field.dataType) match {
+          case (_: NumericType, IntegerType | LongType) => when(abs(from - to) < 1, to)
+          case _ => to
+        }
+        df.withColumn(field.name, read)
       }
       assertDataFrameApproximateEquals(expected, inferred, relTol = 1.0e-5)
     }
@@ -187,7 +226,7 @@ abstract class IntegrationSuite(implementation: String)
       }
 
       it("returns all data rows when inferring schema") {
-        forAll(rowsGen.filter(_.nonEmpty)) { rows =>
+        forAllWithExamples(integralExcerptThenOverflow)(rowsGen.filter(_.nonEmpty)) { rows =>
           val original = spark.createDataset(rows).toDF()
           val inferred = writeThenRead(original, schema = None)
           assertEqualAfterInferringTypes(original, inferred)
