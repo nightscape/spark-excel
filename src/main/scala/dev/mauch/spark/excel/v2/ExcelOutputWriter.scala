@@ -16,7 +16,6 @@
 
 package dev.mauch.spark.excel.v2
 
-import com.eed3si9n.ifdef.ifdef
 import org.apache.hadoop.mapreduce.TaskAttemptContext
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.catalyst.InternalRow
@@ -27,7 +26,6 @@ class ExcelOutputWriter(_path: String, dataSchema: StructType, context: TaskAtte
     extends OutputWriter
     with Logging {
 
-  @ifdef("exposedPathProperty")
   val path: String = _path
 
   private val gen = new ExcelGenerator(_path, dataSchema, context.getConfiguration, options)

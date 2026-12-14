@@ -16,7 +16,6 @@
 
 package dev.mauch.spark.excel.v2
 
-import com.eed3si9n.ifdef.{ifdef, ifndef}
 import org.apache.hadoop.fs.FileStatus
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.connector.write.LogicalWriteInfo
@@ -48,16 +47,11 @@ case class ExcelTable(
     if (files.nonEmpty) Some(infer(sparkSession, files, options)) else Some(StructType(Seq.empty))
   }
 
-  @ifdef("writebuilderReturnsWrite")
   override def newWriteBuilder(info: LogicalWriteInfo): WriteBuilder =
     new WriteBuilder {
       import org.apache.spark.sql.connector.write.Write
       override def build(): Write = ExcelWriteBuilder(paths, formatName, supportsDataType, info)
     }
-
-  @ifndef("writebuilderReturnsWrite")
-  override def newWriteBuilder(info: LogicalWriteInfo): WriteBuilder =
-    new ExcelWriteBuilder(paths, formatName, supportsDataType, info)
 
   override def supportsDataType(dataType: DataType): Boolean = true
 
