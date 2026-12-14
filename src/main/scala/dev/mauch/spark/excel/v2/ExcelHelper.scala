@@ -67,6 +67,8 @@ class ExcelHelper private (options: ExcelOptions) {
   /* For get cell string value */
   private lazy val dataFormatter = {
     val r = new DataFormatter()
+    // POI 6 defaults to cached results; keep reading formula cells as their formula text
+    r.setUseCachedValuesForFormulaCells(false)
     if (options.usePlainNumberFormat) {
 
       /* Overwrite ExcelGeneralNumberFormat with custom PlainNumberFormat. See

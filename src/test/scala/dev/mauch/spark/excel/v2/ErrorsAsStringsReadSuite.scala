@@ -65,15 +65,15 @@ object ErrorsAsStringsReadSuite {
   )
 
   private val expectedDataErrorsAsNullNonInfer: util.List[Row] = List(
-    Row("1", "TRUE", """19"-"Feb"-"2021""", "hello", "A1"),
-    Row("2", "FALSE", """19"-"Feb"-"2021""", "hello", "A3"),
+    Row("1", "TRUE", "19-Feb-2021", "hello", "A1"),
+    Row("2", "FALSE", "19-Feb-2021", "hello", "A3"),
     Row(null, null, null, null, null),
     Row(null, null, null, null, null)
   ).asJava
 
   private val expectedDataErrorsAsStringsNonInfer: util.List[Row] = List(
-    Row("1", "TRUE", """19"-"Feb"-"2021""", dummyText, "A1"),
-    Row("2", "FALSE", """19"-"Feb"-"2021""", dummyText, "A3"),
+    Row("1", "TRUE", "19-Feb-2021", dummyText, "A1"),
+    Row("2", "FALSE", "19-Feb-2021", dummyText, "A3"),
     Row("#NULL!", "#NULL!", "#NULL!", "#NULL!", "#DIV/0!"),
     Row("#N/A", "#N/A", "#N/A", "#N/A", "#NAME?")
   ).asJava
