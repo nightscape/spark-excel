@@ -21,13 +21,14 @@ import org.scalacheck.ScalacheckShapeless._
 import org.apache.poi.ss.util.CellReference
 import org.apache.spark.sql.catalyst.ScalaReflection
 import org.apache.spark.sql.types.StructType
-import org.scalacheck.{Arbitrary, Gen}
+import org.scalacheck.{Arbitrary, Gen, Shrink}
+import org.scalactic.source.Position
+import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 import spoiwo.model.{Cell, CellRange, Row => SRow, Sheet, Table => STable, TableColumn}
 
 import java.sql.{Date, Timestamp}
 import java.time.temporal.ChronoUnit
 import java.time.{Instant, ZoneId, ZoneOffset}
-import scala.jdk.CollectionConverters._
 import scala.collection.compat._
 
 case class ExampleData(
@@ -61,9 +62,10 @@ case class ExampleData(
 trait Generators {
   val exampleDataSchema = ScalaReflection.schemaFor[ExampleData].dataType.asInstanceOf[StructType]
 
-  private val dstTransitionDays =
-    ZoneId.systemDefault().getRules.getTransitions.asScala.map(_.getInstant.truncatedTo(ChronoUnit.DAYS))
-  def isDstTransitionDay(instant: Instant): Boolean = dstTransitionDays.contains(instant.truncatedTo(ChronoUnit.DAYS))
+  // Excel stores wall-clock time without an offset, so instants in a repeated DST hour cannot round-trip.
+  def isDstTransitionDay(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): Boolean =
+    Option(zone.getRules.nextTransition(instant.minus(1, ChronoUnit.DAYS)))
+      .exists(_.getInstant.isBefore(instant.plus(1, ChronoUnit.DAYS)))
   // Generate java.sql.Timestamp for both Spark 3.x and 4.0 compatibility
   val timestampGen: Gen[java.sql.Timestamp] =
     Gen
@@ -238,4 +240,13 @@ trait Generators {
     startAddress,
     new CellReference(startAddress.getRow + rows.size, startAddress.getCol + exampleDataSchema.size - 1)
   )
+}
+
+trait PropertyChecksWithExamples extends ScalaCheckPropertyChecks {
+  def forAllWithExamples[A](
+    examples: A*
+  )(gen: Gen[A])(body: A => Unit)(implicit shrink: Shrink[A], pos: Position): Unit = {
+    examples.foreach(body)
+    forAll(gen)(body)
+  }
 }
