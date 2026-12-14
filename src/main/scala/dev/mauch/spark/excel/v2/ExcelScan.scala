@@ -16,7 +16,6 @@
 
 package dev.mauch.spark.excel.v2
 
-import com.eed3si9n.ifdef.{ifdef, ifndef}
 import org.apache.hadoop.fs.Path
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.expressions.{ExprUtils, Expression}
@@ -91,14 +90,6 @@ case class ExcelScan(
       parsedOptions,
       ArraySeq.unsafeWrapArray(pushedFilters)
     )
-  }
-
-  @ifdef("withFilters")
-  override def withFilters(
-    partitionFilters: Seq[Expression],
-    dataFilters: Seq[Expression]
-  ): org.apache.spark.sql.execution.datasources.v2.FileScan = {
-    this.copy(partitionFilters = partitionFilters, dataFilters = dataFilters)
   }
 
   override def equals(obj: Any): Boolean = obj match {

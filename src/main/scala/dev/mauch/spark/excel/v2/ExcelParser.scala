@@ -117,6 +117,13 @@ class ExcelParser(dataSchema: StructType, requiredSchema: StructType, val option
   /* Special handling the default locale for backward compatibility */
   private val decimalParser = (s: String) => new java.math.BigDecimal(s)
 
+  /* Truncates like a cast but throws on overflow and NaN, so the cell becomes malformed instead of saturating. */
+  private def truncateExact(d: Double, min: Long, max: Long): Double = {
+    val t = if (d < 0) math.ceil(d) else math.floor(d)
+    if (t >= min.toDouble && t < max.toDouble + 1) t
+    else throw new ArithmeticException(s"$d is out of range [$min, $max]")
+  }
+
   /** Create a converter which converts the Cell value to a value according to a desired type. Currently, we do not
     * support complex types (`ArrayType`, `MapType`, `StructType`).
     *
@@ -127,11 +134,11 @@ class ExcelParser(dataSchema: StructType, requiredSchema: StructType, val option
       case _: ByteType =>
         (d: Cell) =>
           nullSafeDatum(d, name, nullable, options)(d.getCellType match {
-            case CellType.NUMERIC => _.getNumericCellValue.toByte
+            case CellType.NUMERIC => c => truncateExact(c.getNumericCellValue, Byte.MinValue, Byte.MaxValue).toByte
             case CellType.FORMULA =>
               _.getCachedFormulaResultType match {
                 case CellType.BLANK | CellType._NONE | CellType.ERROR => null
-                case CellType.NUMERIC => d.getNumericCellValue.toByte
+                case CellType.NUMERIC => truncateExact(d.getNumericCellValue, Byte.MinValue, Byte.MaxValue).toByte
                 case _ => d.getStringCellValue.toByte
               }
             case _ => _.getStringCellValue.toByte
@@ -140,11 +147,11 @@ class ExcelParser(dataSchema: StructType, requiredSchema: StructType, val option
       case _: ShortType =>
         (d: Cell) =>
           nullSafeDatum(d, name, nullable, options)(d.getCellType match {
-            case CellType.NUMERIC => _.getNumericCellValue.toShort
+            case CellType.NUMERIC => c => truncateExact(c.getNumericCellValue, Short.MinValue, Short.MaxValue).toShort
             case CellType.FORMULA =>
               _.getCachedFormulaResultType match {
                 case CellType.BLANK | CellType._NONE | CellType.ERROR => null
-                case CellType.NUMERIC => d.getNumericCellValue.toShort
+                case CellType.NUMERIC => truncateExact(d.getNumericCellValue, Short.MinValue, Short.MaxValue).toShort
                 case _ => d.getStringCellValue.toShort
               }
             case _ => _.getStringCellValue.toShort
@@ -153,11 +160,11 @@ class ExcelParser(dataSchema: StructType, requiredSchema: StructType, val option
       case _: IntegerType =>
         (d: Cell) =>
           nullSafeDatum(d, name, nullable, options)(d.getCellType match {
-            case CellType.NUMERIC => _.getNumericCellValue.toInt
+            case CellType.NUMERIC => c => truncateExact(c.getNumericCellValue, Int.MinValue, Int.MaxValue).toInt
             case CellType.FORMULA =>
               _.getCachedFormulaResultType match {
                 case CellType.BLANK | CellType._NONE | CellType.ERROR => null
-                case CellType.NUMERIC => d.getNumericCellValue.toInt
+                case CellType.NUMERIC => truncateExact(d.getNumericCellValue, Int.MinValue, Int.MaxValue).toInt
                 case _ => d.getStringCellValue.toInt
               }
             case _ => _.getStringCellValue.toInt
@@ -166,11 +173,11 @@ class ExcelParser(dataSchema: StructType, requiredSchema: StructType, val option
       case _: LongType =>
         (d: Cell) =>
           nullSafeDatum(d, name, nullable, options)(d.getCellType match {
-            case CellType.NUMERIC => _.getNumericCellValue.toLong
+            case CellType.NUMERIC => c => truncateExact(c.getNumericCellValue, Long.MinValue, Long.MaxValue).toLong
             case CellType.FORMULA =>
               _.getCachedFormulaResultType match {
                 case CellType.BLANK | CellType._NONE | CellType.ERROR => null
-                case CellType.NUMERIC => d.getNumericCellValue.toLong
+                case CellType.NUMERIC => truncateExact(d.getNumericCellValue, Long.MinValue, Long.MaxValue).toLong
                 case _ => d.getStringCellValue.toLong
               }
             case _ => _.getStringCellValue.toLong

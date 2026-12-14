@@ -99,7 +99,6 @@ class ManyPartitionReadSuite extends AnyWordSpec with DataFrameSuiteBase with Lo
   for (run <- Range(0, 3)) {
 
     s"many partitions read (run=$run)" in withExistingCleanTempDir("v2") { targetDir =>
-      assume(spark.sparkContext.version >= "3.0.1")
       val expectedDf = createExpected(targetDir)
       assertWrittenExcelData(expectedDf, targetDir)
     }

@@ -70,7 +70,6 @@ class DataFrameWriterApiComplianceSuite extends AnyWordSpec with DataFrameSuiteB
       }
       s"write a dataframe to xlsx with ${writeMode.toString} (partitioned)" in withExistingCleanTempDir("v2") {
         targetDir =>
-          assume(spark.sparkContext.version >= "3.0.1")
           // create a df from csv then write as xlsx
           val df = simpleDf
 
@@ -99,10 +98,6 @@ class DataFrameWriterApiComplianceSuite extends AnyWordSpec with DataFrameSuiteB
 
     for (isPartitioned <- Seq(false, true)) {
       s"multiple appends to folder (partitioned == $isPartitioned)" in withExistingCleanTempDir("v2") { targetDir =>
-        if (isPartitioned) {
-          assume(spark.sparkContext.version >= "3.0.1")
-        }
-
         val df = simpleDf
 
         val dfWriter = if (isPartitioned) df.write else df.write.partitionBy("col1")

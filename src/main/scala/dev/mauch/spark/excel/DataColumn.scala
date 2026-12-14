@@ -48,6 +48,8 @@ class HeaderDataColumn(
     }
 
     lazy val dataFormatter = new DataFormatter()
+    // POI 6 defaults to cached results; keep reading formula cells as their formula text
+    dataFormatter.setUseCachedValuesForFormulaCells(false)
     if (usePlainNumberFormat) {
       // Overwrite ExcelGeneralNumberFormat with custom PlainNumberFormat.
       // See https://github.dev/mauch/spark-excel/issues/321

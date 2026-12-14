@@ -1,4 +1,4 @@
-name: Auto-merge Scala Steward PRs
+name: Auto-merge dependency update PRs
 
 on:
   pull_request_target:
@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   auto-merge:
-    if: github.actor == 'scala-steward'
+    if: github.actor == 'scala-steward' || github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Auto-approve

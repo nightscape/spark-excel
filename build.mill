@@ -1,4 +1,5 @@
-//| mill-version: 1.0.6
+//| mill-version: 1.4.1
+//| mill-jvm-version: system
 //| mill-jvm-opts: ["-Xmx4G"]
 import coursier.maven.MavenRepository
 import mill._, scalalib._, publish._
@@ -13,14 +14,7 @@ trait SparkModule extends Cross.Module2[String, String] with SbtModule with Sona
   val Array(sparkMajor, sparkMinor, sparkPatch) = sparkVersion.split("\\.")
   val sparkBinaryVersion = s"$sparkMajor.$sparkMinor"
 
-  // Set Java target version based on Spark version requirements
-  override def javacOptions = Task {
-    if (sparkVersion >= "4.3.0") {
-      Seq("-target", "17", "-source", "17")
-    } else {
-      Seq("-target", "11", "-source", "11")
-    }
-  }
+  override def javacOptions = Task { Seq("-target", "17", "-source", "17") }
 
   override def moduleDir = super.moduleDir / os.up
 
@@ -32,25 +26,9 @@ trait SparkModule extends Cross.Module2[String, String] with SbtModule with Sona
     val baseOptions = super.scalacOptions()
 
     val sparkVersionSpecificFlags = Seq(
-      // Date/Time handling
-      SparkVersionSpecific("legacyTimestampStringCleaning", lowerVersion = Some("3.0.0"), upperVersion = Some("3.1.0")),
-      SparkVersionSpecific("stringToDateZoneIdSupport", upperVersion = Some("3.2.0")),
-      SparkVersionSpecific("dateFormatter:WithZoneId", lowerVersion = Some("3.0.0"), upperVersion = Some("3.2.0")),
-
-      // Filter handling
-      SparkVersionSpecific("filterHandling:CsvBased", upperVersion = Some("3.1.0")),
-      SparkVersionSpecific("filterHandling:Structured", lowerVersion = Some("3.1.0")),
-      SparkVersionSpecific("catalystFilterPushdown", lowerVersion = Some("3.3.0")),
-      SparkVersionSpecific("withFilters", lowerVersion = Some("3.0.0"), upperVersion = Some("3.3.0")),
-
       // File handling
       SparkVersionSpecific("useFileSourceOptions", lowerVersion = Some("3.4.0")),
       SparkVersionSpecific("hasFileSourceOptionsMethod", lowerVersion = Some("3.4.2")),
-
-      // Write API
-      SparkVersionSpecific("writebuilderReturnsWrite", lowerVersion = Some("3.2.0")),
-      SparkVersionSpecific("sparkFileWriteTrait", lowerVersion = Some("3.2.0")),
-      SparkVersionSpecific("exposedPathProperty", lowerVersion = Some("3.2.0")),
 
       // Breaking changes
       SparkVersionSpecific("badRecordPartialResultsOption", upperVersion = Some("3.4.2"))
@@ -131,16 +109,12 @@ trait SparkModule extends Cross.Module2[String, String] with SbtModule with Sona
     mvn"org.apache.spark::spark-hive:$sparkVersion"
   )
 
-  override def compileMvnDeps = if (sparkVersion < "3.3.0") {
-    sparkDeps ++ Seq(mvn"org.slf4j:slf4j-api:2.0.20".excludeOrg("stax"))
-  } else {
-    sparkDeps
-  }
+  override def compileMvnDeps = sparkDeps
 
-  val poiVersion = "5.5.1"
+  val poiVersion = "6.0.1"
   val alwaysBundledDeps = Seq(
     mvn"commons-io:commons-io:2.22.0",
-    mvn"org.apache.commons:commons-compress:1.27.1",
+    mvn"org.apache.commons:commons-compress:1.28.0",
     // POI needs to be bundled so that its bytecode can be rewritten
     // to use the shaded version of commons-compress.
     mvn"org.apache.poi:poi:$poiVersion",
@@ -148,29 +122,23 @@ trait SparkModule extends Cross.Module2[String, String] with SbtModule with Sona
     mvn"org.apache.poi:poi-ooxml-lite:$poiVersion"
   )
 
-  override def mvnDeps = {
-    val base = Seq(
-      mvn"org.apache.xmlbeans:xmlbeans:5.4.1",
-      mvn"com.norbitltd::spoiwo:2.2.1",
-      mvn"com.github.pjfanning:excel-streaming-reader:5.3.2",
-      mvn"org.apache.logging.log4j:log4j-api:2.26.1",
-      mvn"com.zaxxer:SparseBitSet:1.3",
-      mvn"org.apache.commons:commons-collections4:4.6.0",
-      mvn"com.github.virtuald:curvesapi:1.08",
-      mvn"commons-codec:commons-codec:1.23.0",
-      mvn"org.apache.commons:commons-math3:3.6.1",
-      mvn"org.scala-lang.modules::scala-collection-compat:2.14.0",
-      mvn"com.eed3si9n.ifdef::ifdef-annotation:0.4.1"
-    ) ++ alwaysBundledDeps
-    if (sparkVersion >= "3.3.0") {
-      base ++ Seq(mvn"org.apache.logging.log4j:log4j-core:2.26.1")
-    } else {
-      base
-    }
-  }
+  override def mvnDeps = Seq(
+    mvn"org.apache.xmlbeans:xmlbeans:5.4.1",
+    mvn"com.norbitltd::spoiwo:2.2.1",
+    mvn"com.github.pjfanning:excel-streaming-reader:6.0.0",
+    mvn"org.apache.logging.log4j:log4j-api:2.26.1",
+    mvn"com.zaxxer:SparseBitSet:1.3",
+    mvn"org.apache.commons:commons-collections4:4.6.0",
+    mvn"com.github.virtuald:curvesapi:1.08",
+    mvn"commons-codec:commons-codec:1.23.0",
+    mvn"org.apache.commons:commons-math3:3.6.1",
+    mvn"org.scala-lang.modules::scala-collection-compat:2.14.0",
+    mvn"com.eed3si9n.ifdef::ifdef-annotation:0.4.1",
+    mvn"org.apache.logging.log4j:log4j-core:2.26.1"
+  ) ++ alwaysBundledDeps
 
   object test extends SbtTests with TestModule.ScalaTest {
-    // Add JVM options to handle Java module restrictions (JAVA 11+)
+    // Add JVM options to handle Java module restrictions
     override def forkArgs = Task {
       Seq(
         "-XX:+IgnoreUnrecognizedVMOptions",
@@ -204,16 +172,13 @@ trait SparkModule extends Cross.Module2[String, String] with SbtModule with Sona
 
 val scala213 = "2.13.18"
 val scala212 = "2.12.20"
-val spark30 = List("3.0.3")
-val spark31 = List("3.1.3")
-val spark32 = List("3.2.4")
 val spark33 = List("3.3.4")
 val spark34 = List("3.4.4", "3.4.1")
 val spark35 = List("3.5.10")
 val spark40 = List("4.3.0")
-val sparkVersions = spark30 ++ spark31 ++ spark32 ++ spark33 ++ spark34 ++ spark35 ++ spark40
+val sparkVersions = spark33 ++ spark34 ++ spark35 ++ spark40
 val crossMatrix =
   sparkVersions.filter(_ < "4.0").map(spark => (scala212, spark)) ++
-    sparkVersions.filter(_ >= "3.2").map(spark => (scala213, spark))
+    sparkVersions.map(spark => (scala213, spark))
 
 object `spark-excel` extends Cross[SparkModule](crossMatrix) {}
