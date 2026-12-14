@@ -1,0 +1,68 @@
+name: Monthly Release
+
+on:
+  schedule:
+    - cron: '0 6 1 * *'
+  workflow_dispatch:
+
+jobs:
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.changes.outputs.release }}
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ github.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check for commits since last release
+        id: changes
+        shell: bash
+        run: |
+          last_tag=$(git describe --tags --abbrev=0 --match 'v*')
+          count=$(git rev-list --count "$last_tag..HEAD")
+          echo "$count commits since $last_tag"
+          if [[ "$count" -gt 0 ]]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Determine Version
+        id: version
+        uses: paulhatch/semantic-version@v6.0.4
+        with:
+          tag_prefix: "v"
+          major_pattern: "(MAJOR)"
+          minor_pattern: "(MINOR)"
+          version_format: "${major}.${minor}.${patch}"
+          search_commit_body: false
+          user_format_type: "csv"
+          bump_each_commit: false
+
+  ci:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_version: ${{ needs.version.outputs.version }}
+    secrets: inherit
+
+  release:
+    needs: [version, ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # A tag created with GITHUB_TOKEN starts no workflow, so ci.yml does not publish this version a second time.
+      - name: Create release
+        run: gh release create "v$VERSION" --target "$SHA" --generate-notes --title "v$VERSION"
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          SHA: ${{ needs.version.outputs.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
