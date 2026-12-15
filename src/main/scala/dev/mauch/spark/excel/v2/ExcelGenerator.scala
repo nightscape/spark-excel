@@ -16,40 +16,36 @@
 
 package dev.mauch.spark.excel.v2
 
-import dev.mauch.spark.excel.PlainNumberFormatMode
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
 import org.apache.poi.hssf.usermodel.HSSFWorkbook
-import org.apache.poi.ss.usermodel.{Cell, CellStyle, Workbook}
-import org.apache.poi.ss.util.WorkbookUtil
+import org.apache.poi.ss.SpreadsheetVersion
+import org.apache.poi.ss.usermodel.{Cell, CellStyle, Sheet, Workbook}
+import org.apache.poi.ss.util.{AreaReference, CellReference, WorkbookUtil}
 import org.apache.poi.xssf.streaming.SXSSFWorkbook
-import org.apache.poi.xssf.usermodel.XSSFWorkbook
+import org.apache.poi.xssf.usermodel.{XSSFSheet, XSSFWorkbook}
 // Import DateTimeUtils carefully to handle Spark 4.0 compatibility
-import java.sql.{Date, Timestamp}
 import java.time.LocalDate
+import java.util.Date
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.types._
 
-class ExcelGenerator(val path: String, val dataSchema: StructType, val conf: Configuration, val options: ExcelOptions) {
+/** Writes rows into the area given by the `dataAddress` option. Rows and columns outside of the area are dropped.
+  *
+  * @param existingWorkbook
+  *   workbook to write into, all its cells outside of the written area are kept. A new workbook if empty.
+  */
+class ExcelGenerator(
+  val path: String,
+  val dataSchema: StructType,
+  val conf: Configuration,
+  val options: ExcelOptions,
+  existingWorkbook: Option[Workbook] = None
+) {
 
-  // Compatibility methods for date/time conversion that work across Spark versions
-  private def sparkToJavaDate(daysSinceEpoch: Int): Date = {
-    // Use simple direct conversion for both Spark versions to avoid DateTimeUtils issues
-    val localDate = LocalDate.ofEpochDay(daysSinceEpoch.toLong)
-    Date.valueOf(localDate)
-  }
-
-  private def sparkToJavaTimestamp(us: Long): Timestamp = {
-    // Use simple direct conversion for both Spark versions to avoid DateTimeUtils issues
-    val millis = us / 1000
-    val nanos = ((us % 1000000) * 1000).toInt
-    val ts = new Timestamp(millis)
-    ts.setNanos(nanos)
-    ts
-  }
   /* Prepare target Excel workbook, sheet and where to write to */
-  private val wb: Workbook = {
+  private val wb: Workbook = existingWorkbook.getOrElse {
     if (options.fileExtension.toLowerCase == "xlsx") {
       options.maxRowsInMemory match {
         case Some(maxRows) =>
@@ -66,17 +62,43 @@ class ExcelGenerator(val path: String, val dataSchema: StructType, val conf: Con
     }
   }
 
-  private val (sheet, firstCol, firstRow) = {
-    val dataAddress = ExcelHelper(options).parsedRangeAddress()
-    val sheetname = {
-      val ret = dataAddress.getFirstCell.getSheetName
-      if (ret == null || ret.isEmpty) "Sheet1" else WorkbookUtil.createSafeSheetName(ret)
-    }
-    val col = dataAddress.getFirstCell.getCol.toInt
-    val row = dataAddress.getFirstCell.getRow
+  /* Name of the table to create around the written data, if it does not exist yet */
+  private var newTable: Option[String] = None
 
-    (wb.createSheet(sheetname), col, row)
+  private val (sheet: Sheet, area: AreaReference) = options.dataAddress match {
+    case DataLocator.TableAddress(tableName, _) =>
+      wb match {
+        case xssf: XSSFWorkbook =>
+          Option(xssf.getTable(tableName)) match {
+            case Some(table) => (table.getXSSFSheet, table.getArea)
+            case None =>
+              newTable = Some(tableName)
+              (xssf.createSheet(tableName), AreaReference.getWholeRow(SpreadsheetVersion.EXCEL2007, "1", "1048576"))
+          }
+        case _ =>
+          throw new IllegalArgumentException(
+            s"Table $tableName can only be written to xlsx files and without the maxRowsInMemory option"
+          )
+      }
+    case _ =>
+      val address = ExcelHelper(options).parsedRangeAddress()
+      val sheetName = Option(address.getFirstCell.getSheetName)
+        .filter(_.nonEmpty)
+        .map(WorkbookUtil.createSafeSheetName)
+        .getOrElse(Iterator.from(1).map(i => s"Sheet$i").find(wb.getSheet(_) == null).get)
+      (Option(wb.getSheet(sheetName)).getOrElse(wb.createSheet(sheetName)), address)
   }
+
+  private val firstCol = area.getFirstCell.getCol.toInt
+  private val firstRow = area.getFirstCell.getRow
+
+  /* An end at the sheet limit is not an end given by the user. POI rejects cells beyond the limit, so no data is lost. */
+  private val lastRow =
+    if (area.getLastCell.getRow == SpreadsheetVersion.EXCEL2007.getLastRowIndex) Int.MaxValue
+    else area.getLastCell.getRow
+  private val numCols =
+    if (area.getLastCell.getCol == SpreadsheetVersion.EXCEL2007.getLastColumnIndex) dataSchema.length
+    else math.min(dataSchema.length, area.getLastCell.getCol - firstCol + 1)
 
   /* Set value from Spark InternalRow to an Excel cell */
   private type ValueConverter = (InternalRow, Int, Cell) => Unit
@@ -84,117 +106,89 @@ class ExcelGenerator(val path: String, val dataSchema: StructType, val conf: Con
   /* Pre prepared for each output columns based on data schema */
   private val valueConverters: Array[ValueConverter] = dataSchema.map(_.dataType).map(makeConverter).toArray
 
-  /** Create Excel Style. This can be used inplace of cell.setType. From apache POI 5.0, cell.setType will be
-    * deprecated, so this seem the only valid option after then.
-    *
-    * @param format
-    *   string to define Excel Cell type. For examples: @, General
-    * @return
-    *   Excel Cell Style
-    */
   private def createStyle(format: String): CellStyle = {
-    val createHelper = wb.getCreationHelper();
-    val r = wb.createCellStyle()
-    r.setDataFormat(createHelper.createDataFormat().getFormat(format))
-    r
+    val style = wb.createCellStyle()
+    style.setDataFormat(wb.getCreationHelper.createDataFormat().getFormat(format))
+    style
   }
 
   /* Predefined Excel Cell styles/types */
   private lazy val DateCellStyle = createStyle(options.dateFormat)
   private lazy val TimestampCellStyle = createStyle(options.timestampFormat)
-  private lazy val WholeNumberCellStyle = createStyle("General")
-  private lazy val DecimalNumberCellStyle =
-    if (options.usePlainNumberFormat != PlainNumberFormatMode.Off) createStyle("General")
-    else createStyle("0.00E+000")
   private lazy val StringCellStyle = createStyle("@")
 
   private def makeConverter(dataType: DataType): ValueConverter = dataType match {
-    case ByteType =>
-      (row: InternalRow, ordinal: Int, cell: Cell) => {
-        cell.setCellValue(row.getByte(ordinal).toDouble)
-        cell.setCellStyle(WholeNumberCellStyle)
-      }
-    case ShortType =>
-      (row: InternalRow, ordinal: Int, cell: Cell) => {
-        cell.setCellValue(row.getShort(ordinal).toDouble)
-        cell.setCellStyle(WholeNumberCellStyle)
-      }
-    case IntegerType =>
-      (row: InternalRow, ordinal: Int, cell: Cell) => {
-        cell.setCellValue(row.getInt(ordinal).toDouble)
-        cell.setCellStyle(WholeNumberCellStyle)
-      }
-    case LongType =>
-      (row: InternalRow, ordinal: Int, cell: Cell) => {
-        cell.setCellValue(row.getLong(ordinal).toDouble)
-        cell.setCellStyle(WholeNumberCellStyle)
-      }
-    case FloatType =>
-      (row: InternalRow, ordinal: Int, cell: Cell) => {
-        cell.setCellValue(row.getFloat(ordinal).toDouble)
-        cell.setCellStyle(DecimalNumberCellStyle)
-      }
-    case DoubleType =>
-      (row: InternalRow, ordinal: Int, cell: Cell) => {
-        cell.setCellValue(row.getDouble(ordinal))
-        cell.setCellStyle(DecimalNumberCellStyle)
-      }
-    case t: DecimalType =>
-      (row: InternalRow, ordinal: Int, cell: Cell) => {
-        cell.setCellValue(row.getDecimal(ordinal, t.precision, t.scale).toDouble)
-        cell.setCellStyle(DecimalNumberCellStyle)
-      }
+    case ByteType => (row, i, cell) => cell.setCellValue(row.getByte(i).toDouble)
+    case ShortType => (row, i, cell) => cell.setCellValue(row.getShort(i).toDouble)
+    case IntegerType => (row, i, cell) => cell.setCellValue(row.getInt(i).toDouble)
+    case LongType => (row, i, cell) => cell.setCellValue(row.getLong(i).toDouble)
+    case FloatType => (row, i, cell) => cell.setCellValue(row.getFloat(i).toDouble)
+    case DoubleType => (row, i, cell) => cell.setCellValue(row.getDouble(i))
+    case t: DecimalType => (row, i, cell) => cell.setCellValue(row.getDecimal(i, t.precision, t.scale).toDouble)
+    case BooleanType => (row, i, cell) => cell.setCellValue(row.getBoolean(i))
     case DateType =>
-      (row: InternalRow, ordinal: Int, cell: Cell) => {
-        cell.setCellValue(sparkToJavaDate(row.getInt(ordinal)))
+      (row, i, cell) => {
+        cell.setCellValue(LocalDate.ofEpochDay(row.getInt(i).toLong))
         cell.setCellStyle(DateCellStyle)
       }
-
     case TimestampType =>
-      (row: InternalRow, ordinal: Int, cell: Cell) => {
-        cell.setCellValue(sparkToJavaTimestamp(row.getLong(ordinal)))
+      (row, i, cell) => {
+        /* Excel stores milliseconds. floorDiv keeps instants before 1970 correct. */
+        cell.setCellValue(new Date(Math.floorDiv(row.getLong(i), 1000L)))
         cell.setCellStyle(TimestampCellStyle)
       }
-
     case StringType =>
-      (row: InternalRow, ordinal: Int, cell: Cell) => {
-        cell.setCellValue(row.getString(ordinal))
+      (row, i, cell) => {
+        cell.setCellValue(row.getString(i))
         cell.setCellStyle(StringCellStyle)
       }
-
-    case BooleanType =>
-      (row: InternalRow, ordinal: Int, cell: Cell) => {
-        cell.setCellValue(row.getBoolean(ordinal))
-        cell.setCellStyle(WholeNumberCellStyle)
-      }
-
+    case NullType => (_, _, cell) => cell.setBlank()
     case _ => throw new RuntimeException(s"Unsupported type: ${dataType.typeName}")
   }
+
+  private val isDate: Array[Boolean] =
+    dataSchema.map(f => f.dataType == DateType || f.dataType == TimestampType).toArray
 
   /** Keep tracking of current writing row */
   private var row = firstRow
 
-  /** Write header row */
-  def writeHeaders(): Unit = {
-    val excelRow = sheet.createRow(row)
-    dataSchema.fields.map(_.name).zipWithIndex.map { case (name, idx) =>
-      excelRow.createCell(idx + firstCol).setCellValue(name)
+  /* A date needs its own style. All other values keep the style of the cell that they replace. */
+  private def writeRow(hasOwnStyle: Int => Boolean)(writeCell: (Cell, Int) => Unit): Unit =
+    if (row <= lastRow) {
+      val excelRow = Option(sheet.getRow(row)).getOrElse(sheet.createRow(row))
+      (0 until numCols).foreach { idx =>
+        val replacedStyle = Option(excelRow.getCell(idx + firstCol)).map(_.getCellStyle)
+        val cell = excelRow.createCell(idx + firstCol)
+        writeCell(cell, idx)
+        if (!hasOwnStyle(idx)) replacedStyle.foreach(cell.setCellStyle)
+      }
+      row += 1
     }
-    row += 1
-  }
 
-  /** Writes a single InternalRow to Excel using Univocity. */
-  def write(record: InternalRow): Unit = {
-    val excelRow = sheet.createRow(row)
-    for (idx <- 0 until record.numFields) {
-      val cell = excelRow.createCell(idx + firstCol)
+  /** Write header row */
+  def writeHeaders(): Unit = writeRow(_ => false)((cell, idx) => cell.setCellValue(dataSchema(idx).name))
+
+  /** Writes a single InternalRow to Excel. */
+  def write(record: InternalRow): Unit =
+    writeRow(idx => isDate(idx) && !record.isNullAt(idx))((cell, idx) =>
       if (record.isNullAt(idx)) cell.setBlank() else valueConverters(idx)(record, idx, cell)
-    }
-    row += 1
+    )
+
+  private def createTable(name: String): Unit = {
+    /* Excel requires at least one row below the header */
+    val tableArea = new AreaReference(
+      new CellReference(firstRow, firstCol),
+      new CellReference(math.max(row - 1, firstRow + 1), firstCol + numCols - 1),
+      SpreadsheetVersion.EXCEL2007
+    )
+    val table = sheet.asInstanceOf[XSSFSheet].createTable(tableArea)
+    table.setName(name)
+    table.setDisplayName(name)
   }
 
   /** Close internal workbook and flush data to the output file system. */
   def close(): Unit = {
+    newTable.foreach(createTable)
     val fos = {
       val hdfsPath = new Path(path)
       val fs = hdfsPath.getFileSystem(conf)

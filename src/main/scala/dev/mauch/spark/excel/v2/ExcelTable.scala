@@ -26,7 +26,6 @@ import org.apache.spark.sql.types.DataType
 import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import org.apache.spark.sql.connector.catalog.TableCapability
-import org.apache.spark.sql.connector.catalog.TableCapability._
 import scala.jdk.CollectionConverters._
 
 case class ExcelTable(
@@ -40,18 +39,12 @@ case class ExcelTable(
   override def newScanBuilder(params: CaseInsensitiveStringMap): ExcelScanBuilder =
     ExcelScanBuilder(sparkSession, fileIndex, schema, dataSchema, params)
 
-  override def inferSchema(files: Seq[FileStatus]): Option[StructType] = {
-    val options =
-      new ExcelOptions(map.asScala.toMap, sparkSession.sessionState.conf.sessionLocalTimeZone)
-
-    if (files.nonEmpty) Some(infer(sparkSession, files, options)) else Some(StructType(Seq.empty))
-  }
+  override def inferSchema(files: Seq[FileStatus]): Option[StructType] =
+    /* Hadoop Configurations are case sensitive. */
+    Some(ExcelInferSchema.inferFiles(sparkSession, map.asCaseSensitiveMap.asScala.toMap, files))
 
   override def newWriteBuilder(info: LogicalWriteInfo): WriteBuilder =
-    new WriteBuilder {
-      import org.apache.spark.sql.connector.write.Write
-      override def build(): Write = ExcelWriteBuilder(paths, formatName, supportsDataType, info)
-    }
+    throw new UnsupportedOperationException("Spark writes file sources through their FileFormat")
 
   override def supportsDataType(dataType: DataType): Boolean = true
 
@@ -61,32 +54,5 @@ case class ExcelTable(
     throw new UnsupportedOperationException("Excel does not support V1 File Format")
 
   override def capabilities: java.util.Set[TableCapability] =
-    Set(ACCEPT_ANY_SCHEMA, BATCH_READ, BATCH_WRITE, OVERWRITE_BY_FILTER, TRUNCATE).asJava
-
-  /* Actual doing schema inferring */
-  private def infer(sparkSession: SparkSession, inputPaths: Seq[FileStatus], options: ExcelOptions): StructType = {
-    val excelHelper = ExcelHelper(options)
-    /* Hadoop Configurations are case sensitive. */
-    val caseSensitiveMap = map.asCaseSensitiveMap.asScala.toMap
-    val conf = sparkSession.sessionState.newHadoopConfWithOptions(caseSensitiveMap)
-
-    /** Sampling ratio on file level (not row level as in CSV) */
-    val paths = {
-      var sample = (inputPaths.size * options.samplingRatio).intValue
-      sample = if (sample < 1) 1 else sample
-      inputPaths.take(sample).map(_.getPath.toUri)
-    }
-    val (sheetData, colNames) = excelHelper.parseSheetData(conf, paths)
-    try {
-      if (sheetData.rowIterator.isEmpty) {
-        /* If the first file is empty, not checking further */
-        StructType(Seq.empty)
-      } else {
-        /* Ready to infer schema */
-        ExcelInferSchema(options).infer(sheetData.rowIterator, colNames)
-      }
-    } finally {
-      sheetData.close()
-    }
-  }
+    java.util.Collections.singleton(TableCapability.BATCH_READ)
 }

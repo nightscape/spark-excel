@@ -1,5 +1,47 @@
 Next
 ====
+### :boom: Breaking changes
+The formats `dev.mauch.spark.excel` (V1) and `excel` (V2) now use the same implementation.
+V1 still writes a single file and can append to it. All other V1 behavior is now that of V2.
+
+For `dev.mauch.spark.excel`:
+- Schema inference finds Integer, Long and Decimal, not only Double, and also looks into text cells. It uses all rows, unless `excerptSize` is set.
+- The options `addColorColumns`, `treatEmptyValuesAsNulls` and `setErrorCellsToFallbackValues` are removed and ignored. Empty text is null, unless `nullValue` is set.
+- Error cells are read as their text (e.g. `#N/A`) into String columns. An error in a formula is `NaN` in Double columns. Set `useNullForErrorCells` to get null.
+- Completely empty rows are skipped, unless `keepUndefinedRows` is set.
+- A cell that cannot be converted becomes null. Before, its whole row was dropped silently. See the `mode` option.
+- A sheet name that consists of digits is first used as a name, then as an index.
+- Paths follow Spark's file source rules: directories and glob patterns work, but files whose name starts with `_` or `.` are skipped, and `[`, `]`, `{`, `}`, `*`, `?` must be escaped.
+- A schema is applied by position, starting at the first column of `dataAddress`. Before, columns without a header cell were skipped.
+- Text timestamps are parsed in `spark.sql.session.timeZone` (or the `timeZone` option), not in the time zone of the JVM.
+- `overwrite` of a path that is a directory fails. Before, the directory was deleted.
+- Default formats for written dates and timestamps are `yyyy-MM-dd` and `yyyy-MM-dd HH:mm:ss`.
+- `spark.read.excel(...)` and `df.write.excel(...)` lose the parameters of removed options, and `preHeader` and `workbookPassword` on write, which had no effect.
+
+For `excel`:
+- Writing respects the end of a `dataAddress` range. Rows and columns outside of it are dropped, as documented.
+- Files that cannot be read (missing file, unknown sheet or table, wrong password, corrupt file, table with `maxRowsInMemory`) fail. Before, they returned no rows with Spark 3.4.2+. To skip corrupt files, give a schema and set `ignoreCorruptFiles` (needs Spark 3.4.2+).
+- A header that does not match the schema fails if `enforceSchema` is `false`. Before, it returned no rows with Spark 3.4.2+.
+- Reading without a path fails. Before, it returned no rows.
+- A file that has only a header row has columns. Before, its schema was empty.
+- Decimal numbers are written with the format `General`, not `0.00E+000`. `usePlainNumberFormat` has no effect on write.
+- Numbers without a date format are read into Date and Timestamp columns as Excel dates. Before, they were read as days or microseconds since 1970.
+
+For both:
+- The implicit classes `RichRow`, `RichCell` and `RichSpoiwoSheet` are removed, and spoiwo is no longer a dependency.
+
+### :sparkles: New Features
+- `excel`: read tables created with `CREATE TABLE ... USING excel`
+- `excel`: write into a named table (`MyTable[#All]`)
+- `dev.mauch.spark.excel`: append to xls files, and use `fileExtension` and `maxRowsInMemory` on write
+
+### :bug: Bug Fixes
+- `excel`: text cells are read into Date and Timestamp columns, using `dateFormat` and `timestampFormat`. Before, they were always null.
+- `excel`: formula cells with a text result are read into Decimal columns, and formula errors are null there, as in Integer columns.
+- `excel`: timestamps from 1900 to 1969 with fractions of a second can be written
+- `excel`: `enforceSchema=false` works when only some of the columns are selected
+- `dev.mauch.spark.excel`: the existing file is kept if the computation of the new rows fails
+- `dev.mauch.spark.excel`: data that does not fit on the sheet fails. Before, it was dropped silently.
 
 
 ## [v0.32.0] - 2025-08-01

@@ -16,55 +16,36 @@
 
 package dev.mauch.spark.excel.v2
 
+import org.apache.hadoop.fs.FileStatus
 import org.apache.poi.ss.usermodel.Cell
 import org.apache.poi.ss.usermodel.CellType
 import org.apache.poi.ss.usermodel.DateUtil
+import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.analysis.TypeCoercion
 import org.apache.spark.sql.types._
 
 import scala.util.control.Exception.allCatch
 
-class ExcelInferSchema(val options: ExcelOptions) extends Serializable {
+class ExcelInferSchema(options: ExcelOptions) extends Serializable {
 
-  private val timestampParser = ExcelDateTimeStringUtils.getTimestampFormatter(options)
+  private val timestampParser = options.timestampFormatter
 
   /** Similar to the JSON schema inference
     *   1. Infer type of each row 2. Merge row types to find common type 3. Replace any null types with string type
     */
   def infer(tokens: Iterator[Vector[Cell]], header: Vector[String]): StructType = {
 
-    /* Possible StructField for row-number column */
-    val rowNumField =
-      if (options.columnNameOfRowNumber.isDefined) {
-        Vector[StructField](StructField(options.columnNameOfRowNumber.get, IntegerType, false))
-      } else Vector.empty
+    val rowNumField = options.columnNameOfRowNumber.map(StructField(_, IntegerType, nullable = false)).toVector
+    val dataHeader = header.drop(rowNumField.size)
+    val dataTypes =
+      if (options.inferSchema)
+        tokens.foldLeft(Vector.fill[DataType](dataHeader.length)(NullType))(inferRowType).map {
+          case NullType => StringType
+          case other => other
+        }
+      else dataHeader.map(_ => StringType)
 
-    /* Header without row-number-column */
-    val dataHeader = if (options.columnNameOfRowNumber.isDefined) header.tail else header
-
-    /* Normal data fields */
-    val dataFields =
-      if (options.inferSchema) {
-        val startType: Vector[DataType] = Vector.fill[DataType](dataHeader.length)(NullType)
-        val rootTypes: Vector[DataType] = tokens.foldLeft(startType)(inferRowType)
-
-        toStructFields(rootTypes, dataHeader)
-      } else {
-        /* By default fields are assumed to be StringType */
-        dataHeader.map(fieldName => StructField(fieldName, StringType, nullable = true))
-      }
-
-    StructType(rowNumField ++ dataFields)
-  }
-
-  private def toStructFields(fieldTypes: Vector[DataType], header: Vector[String]): Vector[StructField] = {
-    header.zip(fieldTypes).map { case (thisHeader, rootType) =>
-      val dType = rootType match {
-        case _: NullType => StringType
-        case other => other
-      }
-      StructField(thisHeader, dType, nullable = true)
-    }
+    StructType(rowNumField ++ dataHeader.zip(dataTypes).map { case (name, dataType) => StructField(name, dataType) })
   }
 
   private def inferRowType(rowSoFar: Vector[DataType], next: Vector[Cell]): Vector[DataType] =
@@ -127,9 +108,6 @@ class ExcelInferSchema(val options: ExcelOptions) extends Serializable {
     compatibleType(typeSoFar, typeElemInfer).getOrElse(StringType)
   }
 
-  /* Special handling the default locale for backward compatibility */
-  private val decimalParser = (s: String) => new java.math.BigDecimal(s)
-
   private def isInfOrNan(field: String): Boolean = {
     field == options.nanValue || field == options.negativeInf || field == options.positiveInf
   }
@@ -145,7 +123,7 @@ class ExcelInferSchema(val options: ExcelOptions) extends Serializable {
   private def tryParseDecimal(field: String): DataType = {
     val decimalTry = allCatch opt {
       /* The conversion can fail when the `field` is not a form of number */
-      val bigDecimal = decimalParser(field)
+      val bigDecimal = new java.math.BigDecimal(field)
 
       /* Because many other formats do not support decimal, it reduces the cases for decimals by disallowing values
        * having scale (eg. `1.1`).
@@ -204,5 +182,20 @@ class ExcelInferSchema(val options: ExcelOptions) extends Serializable {
 }
 
 object ExcelInferSchema {
-  def apply(options: ExcelOptions): ExcelInferSchema = new ExcelInferSchema(options)
+  def inferFiles(sparkSession: SparkSession, parameters: Map[String, String], files: Seq[FileStatus]): StructType =
+    if (files.isEmpty) StructType(Seq.empty)
+    else {
+      val options = new ExcelOptions(parameters, sparkSession.sessionState.conf.sessionLocalTimeZone)
+      val conf = sparkSession.sessionState.newHadoopConfWithOptions(parameters)
+
+      /* Sampling ratio on file level (not row level as in CSV) */
+      val sampleSize = math.max(1, (files.size * options.samplingRatio).intValue)
+      val (sheetData, colNames) =
+        ExcelHelper(options).parseSheetData(conf, files.take(sampleSize).map(_.getPath.toUri))
+      try {
+        /* If the first file is empty, not checking further */
+        if (colNames.isEmpty) StructType(Seq.empty)
+        else new ExcelInferSchema(options).infer(sheetData.rowIterator, colNames)
+      } finally sheetData.close()
+    }
 }

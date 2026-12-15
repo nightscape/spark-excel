@@ -24,7 +24,7 @@ import org.apache.spark.sql.types.StructType
 import org.scalacheck.{Arbitrary, Gen, Shrink}
 import org.scalactic.source.Position
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
-import spoiwo.model.{Cell, CellRange, Row => SRow, Sheet, Table => STable, TableColumn}
+import spoiwo.model.{Cell, Row => SRow, Sheet}
 
 import java.sql.{Date, Timestamp}
 import java.time.temporal.ChronoUnit
@@ -66,24 +66,27 @@ trait Generators {
   def isDstTransitionDay(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): Boolean =
     Option(zone.getRules.nextTransition(instant.minus(1, ChronoUnit.DAYS)))
       .exists(_.getInstant.isBefore(instant.plus(1, ChronoUnit.DAYS)))
+  // Excel's day numbers are only unambiguous after the non-existing 1900-02-29.
+  private val earliestMillis: Long = Instant.parse("1901-01-01T00:00:00Z").toEpochMilli
+
   // Generate java.sql.Timestamp for both Spark 3.x and 4.0 compatibility
   val timestampGen: Gen[java.sql.Timestamp] =
     Gen
-      .chooseNum[Long](0L, (new java.util.Date).getTime + 1000000)
+      .chooseNum[Long](earliestMillis, (new java.util.Date).getTime + 1000000)
       .map(new java.sql.Timestamp(_))
       .filterNot(d => isDstTransitionDay(d.toInstant))
 
   // Generate java.sql.Date for both Spark 3.x and 4.0 compatibility
   val dateGen: Gen[java.sql.Date] =
     Gen
-      .chooseNum[Long](0L, (new java.util.Date).getTime + 1000000)
+      .chooseNum[Long](earliestMillis, (new java.util.Date).getTime + 1000000)
       .map(new java.sql.Date(_))
       .filterNot(d => isDstTransitionDay(d.toLocalDate.atStartOfDay(ZoneOffset.UTC).toInstant))
 
   // Legacy Arbitrary instances for backward compatibility (not used in Spark 4.0)
   implicit val arbitraryDateFourDigits: Arbitrary[Date] = Arbitrary[java.sql.Date](
     Gen
-      .chooseNum[Long](0L, (new java.util.Date).getTime + 1000000)
+      .chooseNum[Long](earliestMillis, (new java.util.Date).getTime + 1000000)
       .map(new java.sql.Date(_))
       // We get some weird DST problems when the chosen date is a DST transition
       .filterNot(d => isDstTransitionDay(d.toLocalDate.atStartOfDay(ZoneOffset.UTC).toInstant))
@@ -91,7 +94,7 @@ trait Generators {
 
   implicit val arbitraryTimestamp: Arbitrary[Timestamp] = Arbitrary[java.sql.Timestamp](
     Gen
-      .chooseNum[Long](0L, (new java.util.Date).getTime + 1000000)
+      .chooseNum[Long](earliestMillis, (new java.util.Date).getTime + 1000000)
       .map(new java.sql.Timestamp(_))
       // We get some weird DST problems when the chosen date is a DST transition
       .filterNot(d => isDstTransitionDay(d.toInstant))
@@ -197,40 +200,6 @@ trait Generators {
   val sheetGen = sheetGenerator(withHeader = Gen.const(false))
 
   val tableName = "TestTable"
-
-  val sheetWithTableGen = for {
-    sheet <- sheetGen
-    startCellAddress <- cellAddressGen
-    width <- Gen.choose(0, 50)
-    height <- Gen.choose(0, 200)
-  } yield {
-    val columns =
-      (startCellAddress.getCol.toInt to startCellAddress.getCol.toInt + width)
-        .map(c => TableColumn(s"col_$c", c.toLong))
-        .toList
-    val columnsByIndex = columns.map(c => c.id -> Cell[String](value = c.name, index = c.id.toInt)).toMap
-    sheet
-      .withRows(sheet.rows.map {
-        case r if r.index.contains(startCellAddress.getRow) =>
-          val cellIndices = (r.cells.map(_.index.get) ++ columns.map(_.id.toInt)).toList.distinct.sorted
-          r.withCells(cellIndices.map { ci =>
-            columnsByIndex
-              .getOrElse(ci.toLong, r.cells.find(_.index.get == ci).get)
-          })
-        case r => r
-      })
-      .withTables(
-        STable(
-          columns = columns,
-          cellRange = CellRange(
-            rowRange = (startCellAddress.getRow, startCellAddress.getRow + height),
-            columnRange = (startCellAddress.getCol.toInt, startCellAddress.getCol.toInt + width)
-          ),
-          name = tableName,
-          displayName = tableName
-        )
-      )
-  }
 
   val dataAndLocationGen = for {
     rows <- rowsGen

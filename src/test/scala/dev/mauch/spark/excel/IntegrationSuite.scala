@@ -183,7 +183,7 @@ abstract class IntegrationSuite(implementation: String)
           val expected = spark.createDataset(rows).toDF()
 
           // We need two dataframes, one with null values, one with empty strings.
-          // This is because we want ExcelFileSaver to write an empty string
+          // This is because we want the writer to write an empty string
           // if there's a null in that column.
           // expectedWithEmptyStr is what the dataframe should look
           // like when the Excel spreadsheet is saved.
@@ -242,6 +242,24 @@ abstract class IntegrationSuite(implementation: String)
           val randomBytes = Random.shuffle(allBytes).take(allBytes.size / 2)
           val filter = col("aByte").isin(randomBytes: _*)
           assertEqualAfterInferringTypes(original.filter(filter), inferred.filter(filter))
+        }
+      }
+
+      it("reads the same data through a table created with CREATE TABLE ... USING") {
+        forAll(rowsGen.filter(_.nonEmpty)) { rows =>
+          val fileName = File.createTempFile("spark_excel_test_", ".xlsx").getAbsolutePath
+          val direct = writeThenRead(spark.createDataset(rows).toDF(), schema = None, fileName = Some(fileName))
+          val options = Map("path" -> fileName, "dataAddress" -> s"'$sheetName'!A1", "inferSchema" -> "true") ++
+            Map("excerptSize" -> "10") ++ maxRowsInMemory.map("maxRowsInMemory" -> _.toString)
+          spark.sql("DROP TABLE IF EXISTS excel_table")
+          spark.catalog.createTable("excel_table", implementation, options)
+          val columns = Seq("aString", "aByte", "aTimestamp").map(col)
+          val filter = col("aByte") > 0
+          assertDataFrameEquals(direct, spark.table("excel_table"))
+          assertDataFrameEquals(
+            direct.filter(filter).select(columns: _*),
+            spark.table("excel_table").filter(filter).select(columns: _*)
+          )
         }
       }
 

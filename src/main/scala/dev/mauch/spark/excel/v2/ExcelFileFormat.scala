@@ -19,13 +19,16 @@ package dev.mauch.spark.excel.v2
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.{FileStatus, Path}
 import org.apache.hadoop.mapreduce.{Job, TaskAttemptContext}
+import org.apache.spark.TaskContext
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.execution.datasources.{FileFormat, OutputWriter, OutputWriterFactory, PartitionedFile}
 import org.apache.spark.sql.sources.{DataSourceRegister, Filter}
 import org.apache.spark.sql.types._
+import org.apache.spark.util.SerializableConfiguration
 
-/** derived from binary file data source. Needed to support writing excel using the V2 API
+/** The file format behind [[ExcelDataSource]] wherever Spark does not use the DataSourceV2 API: writing, and tables
+  * created with `CREATE TABLE ... USING`.
   */
 class ExcelFileFormat extends FileFormat with DataSourceRegister {
 
@@ -33,9 +36,7 @@ class ExcelFileFormat extends FileFormat with DataSourceRegister {
     sparkSession: SparkSession,
     options: Map[String, String],
     files: Seq[FileStatus]
-  ): Option[StructType] = {
-    throw new UnsupportedOperationException("ExcelFileFormat as fallback format for V2 supports writing only")
-  }
+  ): Option[StructType] = Some(ExcelInferSchema.inferFiles(sparkSession, options, files))
 
   override def prepareWrite(
     sparkSession: SparkSession,
@@ -61,9 +62,6 @@ class ExcelFileFormat extends FileFormat with DataSourceRegister {
 
   override def shortName(): String = "excel"
 
-  /*
-  We need this class for writing only, thus reader is not implemented
-   */
   override protected def buildReader(
     sparkSession: SparkSession,
     dataSchema: StructType,
@@ -73,7 +71,20 @@ class ExcelFileFormat extends FileFormat with DataSourceRegister {
     options: Map[String, String],
     hadoopConf: Configuration
   ): PartitionedFile => Iterator[InternalRow] = {
-    throw new UnsupportedOperationException("ExcelFileFormat as fallback format for V2 supports writing only")
-  }
+    val sqlConf = sparkSession.sessionState.conf
+    val excelOptions = new ExcelOptions(options, sqlConf.sessionLocalTimeZone, sqlConf.columnNameOfCorruptRecord)
+    val broadcastedConf = sparkSession.sparkContext.broadcast(new SerializableConfiguration(hadoopConf))
 
+    (file: PartitionedFile) => {
+      /* The caller applies the filters, so none are pushed into the parser. */
+      val rows =
+        ExcelFileReader.read(broadcastedConf.value.value, file, dataSchema, requiredSchema, excelOptions, Seq.empty)
+      Option(TaskContext.get()).foreach(_.addTaskCompletionListener[Unit](_ => rows.close()))
+      /* Close each file when its rows are read, a task can have many files. */
+      rows.rowIterator ++ {
+        rows.close()
+        Iterator.empty
+      }
+    }
+  }
 }
