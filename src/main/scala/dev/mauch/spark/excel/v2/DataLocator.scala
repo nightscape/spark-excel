@@ -23,6 +23,7 @@ import org.apache.spark.internal.Logging
 
 import scala.jdk.CollectionConverters._
 import scala.util.Try
+import scala.util.matching.Regex
 
 /** For handling Excel data address and read data from there */
 trait DataLocator {
@@ -66,10 +67,11 @@ trait DataLocator {
 }
 
 object DataLocator {
+  val TableAddress: Regex = """(.*)\[(.*)\]""".r
+
   def apply(options: ExcelOptions): DataLocator = {
-    val tableAddressRegex = """(.*)\[(.*)\]""".r
     options.dataAddress match {
-      case tableAddressRegex(tableName, _) => new TableDataLocator(options, tableName)
+      case TableAddress(tableName, _) => new TableDataLocator(options, tableName)
       case _ => new CellRangeAddressDataLocator(options)
     }
   }
@@ -85,8 +87,7 @@ class CellRangeAddressDataLocator(val options: ExcelOptions) extends DataLocator
   // in case of keepUndefinedRows==true DataLocator.actualReadFromSheet utilizes  Sheet.getRow(rowNum), which is not implemented
   // in streaming reader. So we have to make sure that keepUndefinedRows==true is not combined with streaming reader
   require(
-    if (options.keepUndefinedRows && options.maxRowsInMemory.nonEmpty) false
-    else true,
+    !options.keepUndefinedRows || options.maxRowsInMemory.isEmpty,
     "maxRowsInMemory (i.e. the streaming reader) cannot be combined with keepUndefinedRows==true"
   )
 
@@ -103,7 +104,7 @@ class CellRangeAddressDataLocator(val options: ExcelOptions) extends DataLocator
       logInfo(s"Reading data from sheet ${sheet.getSheetName} with row indices $rowInd and column indices $colInd")
       actualReadFromSheet(options, sheet, rowInd, colInd)
     }
-    sheetIterators.foldLeft(sheetIterators.head)(_ ++ _) // concatenate all iterators
+    sheetIterators.reduce(_ ++ _)
   }
 
   private def findSheets(workbook: Workbook, name: Option[String]): Seq[Sheet] = {
@@ -174,10 +175,10 @@ class TableDataLocator(val options: ExcelOptions, tableName: String) extends Dat
 
         actualReadFromSheet(options, sheet, rowInd, colInd)
       }
-      case _ => {
-        logWarning("TableDataLocator only properly supports xlsx files read without maxRowsInMemory setting")
-        List.empty.iterator
-      }
+      case _ =>
+        throw new IllegalArgumentException(
+          s"Table $tableName can only be read from xlsx files and without the maxRowsInMemory option"
+        )
     }
   }
 }

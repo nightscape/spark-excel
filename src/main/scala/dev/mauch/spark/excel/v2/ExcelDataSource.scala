@@ -28,18 +28,15 @@ class ExcelDataSource extends FileDataSourceV2 {
 
   override def fallbackFileFormat: Class[_ <: FileFormat] = classOf[ExcelFileFormat]
 
-  override def getTable(options: CaseInsensitiveStringMap): Table = {
-    val paths = getPaths(options)
-    val tableName = getTableName(options, paths)
-    val optionsWithoutPaths = getOptionsWithoutPaths(options)
-    ExcelTable(tableName, sparkSession, optionsWithoutPaths, paths, None)
-  }
+  override def getTable(options: CaseInsensitiveStringMap): Table = createTable(options, None)
 
-  override def getTable(options: CaseInsensitiveStringMap, schema: StructType): Table = {
+  override def getTable(options: CaseInsensitiveStringMap, schema: StructType): Table =
+    createTable(options, Some(schema))
+
+  private def createTable(options: CaseInsensitiveStringMap, schema: Option[StructType]): Table = {
     val paths = getPaths(options)
-    val tableName = getTableName(options, paths)
-    val optionsWithoutPaths = getOptionsWithoutPaths(options)
-    ExcelTable(tableName, sparkSession, optionsWithoutPaths, paths, Some(schema))
+    require(paths.nonEmpty, "The path of the Excel file is missing")
+    ExcelTable(getTableName(options, paths), sparkSession, getOptionsWithoutPaths(options), paths, schema)
   }
 
   /** The string that represents the format that this data source provider uses

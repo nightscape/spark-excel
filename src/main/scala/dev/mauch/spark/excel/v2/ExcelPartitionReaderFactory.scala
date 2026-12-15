@@ -16,8 +16,6 @@
 
 package dev.mauch.spark.excel.v2
 
-import com.eed3si9n.ifdef.{ifdef, ifndef}
-import org.apache.hadoop.conf.Configuration
 import org.apache.spark.broadcast.Broadcast
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.connector.read.PartitionReader
@@ -27,9 +25,6 @@ import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.sources.Filter
 import org.apache.spark.sql.types.StructType
 import org.apache.spark.util.SerializableConfiguration
-
-import java.net.URI
-import scala.util.control.NonFatal
 
 /** A factory used to create Excel readers.
   *
@@ -43,61 +38,9 @@ import scala.util.control.NonFatal
   *   Required data schema in the batch scan.
   * @param partitionSchema
   *   Schema of partitions.
-  * @param parsedOptions
+  * @param options
   *   Options for parsing Excel files.
   */
-@ifdef("hasFileSourceOptionsMethod")
-case class ExcelPartitionReaderFactory(
-  sqlConf: SQLConf,
-  broadcastedConf: Broadcast[SerializableConfiguration],
-  dataSchema: StructType,
-  readDataSchema: StructType,
-  partitionSchema: StructType,
-  parsedOptions: ExcelOptions,
-  filters: Seq[Filter]
-) extends FilePartitionReaderFactory {
-  import org.apache.spark.sql.catalyst.FileSourceOptions
-
-  protected def options: FileSourceOptions = new FileSourceOptions(
-    Map(FileSourceOptions.IGNORE_CORRUPT_FILES -> "true", FileSourceOptions.IGNORE_MISSING_FILES -> "true")
-  )
-
-  override def buildReader(file: PartitionedFile): PartitionReader[InternalRow] = {
-    val conf = broadcastedConf.value.value
-    val actualDataSchema = StructType(dataSchema.filterNot(_.name == parsedOptions.columnNameOfCorruptRecord))
-    val actualReadDataSchema = StructType(readDataSchema.filterNot(_.name == parsedOptions.columnNameOfCorruptRecord))
-    val parser = new ExcelParser(actualDataSchema, actualReadDataSchema, parsedOptions, filters)
-    val headerChecker =
-      new ExcelHeaderChecker(actualReadDataSchema, parsedOptions, source = s"Excel file: ${file.filePath}")
-    val iter = readFile(conf, file, parser, headerChecker, readDataSchema)
-    val partitionReader = new SparkExcelPartitionReaderFromIterator(iter)
-    new PartitionReaderWithPartitionValues(partitionReader, readDataSchema, partitionSchema, file.partitionValues)
-  }
-
-  private def readFile(
-    conf: Configuration,
-    file: PartitionedFile,
-    parser: ExcelParser,
-    headerChecker: ExcelHeaderChecker,
-    requiredSchema: StructType
-  ): SheetData[InternalRow] = {
-    val excelHelper = ExcelHelper(parsedOptions)
-    val sheetData = excelHelper.getSheetData(conf, URI.create(file.filePath.toString))
-    try {
-      SheetData(
-        ExcelParser.parseIterator(sheetData.rowIterator, parser, headerChecker, requiredSchema),
-        sheetData.resourcesToClose
-      )
-    } catch {
-      case NonFatal(t) => {
-        sheetData.close()
-        throw t
-      }
-    }
-  }
-}
-
-@ifndef("hasFileSourceOptionsMethod")
 case class ExcelPartitionReaderFactory(
   sqlConf: SQLConf,
   broadcastedConf: Broadcast[SerializableConfiguration],
@@ -109,36 +52,9 @@ case class ExcelPartitionReaderFactory(
 ) extends FilePartitionReaderFactory {
 
   override def buildReader(file: PartitionedFile): PartitionReader[InternalRow] = {
-    val conf = broadcastedConf.value.value
-    val actualDataSchema = StructType(dataSchema.filterNot(_.name == options.columnNameOfCorruptRecord))
-    val actualReadDataSchema = StructType(readDataSchema.filterNot(_.name == options.columnNameOfCorruptRecord))
-    val parser = new ExcelParser(actualDataSchema, actualReadDataSchema, options, filters)
-    val headerChecker = new ExcelHeaderChecker(actualReadDataSchema, options, source = s"Excel file: ${file.filePath}")
-    val iter = readFile(conf, file, parser, headerChecker, readDataSchema)
-    val partitionReader = new SparkExcelPartitionReaderFromIterator(iter)
+    val rows = ExcelFileReader.read(broadcastedConf.value.value, file, dataSchema, readDataSchema, options, filters)
+    val partitionReader = new SparkExcelPartitionReaderFromIterator(rows)
     new PartitionReaderWithPartitionValues(partitionReader, readDataSchema, partitionSchema, file.partitionValues)
-  }
-
-  private def readFile(
-    conf: Configuration,
-    file: PartitionedFile,
-    parser: ExcelParser,
-    headerChecker: ExcelHeaderChecker,
-    requiredSchema: StructType
-  ): SheetData[InternalRow] = {
-    val excelHelper = ExcelHelper(options)
-    val sheetData = excelHelper.getSheetData(conf, URI.create(file.filePath.toString))
-    try {
-      SheetData(
-        ExcelParser.parseIterator(sheetData.rowIterator, parser, headerChecker, requiredSchema),
-        sheetData.resourcesToClose
-      )
-    } catch {
-      case NonFatal(t) => {
-        sheetData.close()
-        throw t
-      }
-    }
   }
 }
 

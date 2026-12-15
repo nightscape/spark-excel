@@ -45,12 +45,7 @@ class EncryptedReadSuite extends AnyFunSuite with DataFrameSuiteBase with ExcelT
     val df = readFromResources(
       spark,
       path = "simple_encrypted.xlsx",
-      options = Map(
-        "dataAddress" -> "Sheet1!A1",
-        "treatEmptyValuesAsNulls" -> true,
-        "workbookPassword" -> "fooba",
-        "inferSchema" -> true
-      )
+      options = Map("dataAddress" -> "Sheet1!A1", "workbookPassword" -> "fooba", "inferSchema" -> true)
     )
     assertDataFrameEquals(expected, df)
   }
@@ -59,13 +54,8 @@ class EncryptedReadSuite extends AnyFunSuite with DataFrameSuiteBase with ExcelT
     val df = readFromResources(
       spark,
       path = "simple_encrypted.xlsx",
-      options = Map(
-        "dataAddress" -> "Sheet1!A1",
-        "treatEmptyValuesAsNulls" -> true,
-        "workbookPassword" -> "fooba",
-        "maxRowsInMemory" -> 1,
-        "inferSchema" -> true
-      )
+      options =
+        Map("dataAddress" -> "Sheet1!A1", "workbookPassword" -> "fooba", "maxRowsInMemory" -> 1, "inferSchema" -> true)
     )
     assertDataFrameEquals(expected, df)
   }
@@ -74,12 +64,7 @@ class EncryptedReadSuite extends AnyFunSuite with DataFrameSuiteBase with ExcelT
     val df = readFromResources(
       spark,
       path = "simple_encrypted.xls",
-      options = Map(
-        "dataAddress" -> "Sheet1!A1",
-        "treatEmptyValuesAsNulls" -> true,
-        "workbookPassword" -> "fooba",
-        "inferSchema" -> true
-      )
+      options = Map("dataAddress" -> "Sheet1!A1", "workbookPassword" -> "fooba", "inferSchema" -> true)
     )
     assertDataFrameEquals(expected, df)
   }

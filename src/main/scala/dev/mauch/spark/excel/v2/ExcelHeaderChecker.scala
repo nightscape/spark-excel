@@ -20,69 +20,33 @@ import org.apache.spark.internal.Logging
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.StructType
 
-/** Checks that column names in a Excel header and field names in the schema are the same by taking into account case
-  * sensitivity.
-  *
-  * @param schema
-  *   provided (or inferred) schema to which Excel must conform.
-  * @param options
-  *   parsed Excel options.
-  * @param source
-  *   name of Excel source that are currently checked. It is used in error messages.
+import java.util.Locale
+
+/** Compares the header of an Excel file with the schema. A difference is an error if `enforceSchema` is false,
+  * otherwise a warning.
   */
 class ExcelHeaderChecker(schema: StructType, options: ExcelOptions, source: String) extends Logging {
 
-  /** Indicates if it is set to `false`, comparison of column names and schema field names is not case sensitive.
-    */
   private val caseSensitive = SQLConf.get.caseSensitiveAnalysis
 
-  /** Indicates if it is `true`, column names are ignored otherwise the Excel column names are checked for conformance
-    * to the schema. In the case if the column name don't conform to the schema, an exception is thrown.
-    */
-  private val enforceSchema = options.enforceSchema
+  private def normalize(name: String): String = if (caseSensitive) name else name.toLowerCase(Locale.ROOT)
 
-  /** Checks that column names in a Excel header and field names in the schema are the same by taking into account case
-    * sensitivity.
-    *
-    * @param columnNames
-    *   names of Excel columns that must be checked against to the schema.
-    */
   def checkHeaderColumnNames(columnNames: Vector[String]): Unit = {
-    if (columnNames != null) {
-      val fieldNames = schema.map(_.name).toIndexedSeq
-      val (headerLen, schemaSize) = (columnNames.size, fieldNames.length)
-      var errorMessage: Option[String] = None
-
-      if (headerLen == schemaSize) {
-        var i = 0
-        while (errorMessage.isEmpty && i < headerLen) {
-          var (nameInSchema, nameInHeader) = (fieldNames(i), columnNames(i))
-          if (!caseSensitive) {
-            // scalastyle:off caselocale
-            nameInSchema = nameInSchema.toLowerCase
-            nameInHeader = nameInHeader.toLowerCase
-            // scalastyle:on caselocale
-          }
-          if (nameInHeader != nameInSchema) {
-            errorMessage = Some(s"""|Excel header does not conform to the schema.
-                  | Header: ${columnNames.mkString(", ")}
-                  | Schema: ${fieldNames.mkString(", ")}
-                  |Expected: ${fieldNames(i)} but found: ${columnNames(i)}
-                  |$source""".stripMargin)
-          }
-          i += 1
+    val fieldNames = schema.fieldNames.toVector
+    val error =
+      if (columnNames.length != fieldNames.length)
+        Some(s"""|Number of column in Excel header is not equal to number of fields in the schema:
+                 | Header length: ${columnNames.length}, schema size: ${fieldNames.length}
+                 |$source""".stripMargin)
+      else
+        fieldNames.zip(columnNames).find { case (field, column) => normalize(field) != normalize(column) }.map {
+          case (field, column) =>
+            s"""|Excel header does not conform to the schema.
+                | Header: ${columnNames.mkString(", ")}
+                | Schema: ${fieldNames.mkString(", ")}
+                |Expected: $field but found: $column
+                |$source""".stripMargin
         }
-      } else {
-        errorMessage = Some(s"""|Number of column in Excel header is not equal to number of fields in the schema:
-              | Header length: $headerLen, schema size: $schemaSize
-              |$source""".stripMargin)
-      }
-
-      errorMessage.foreach { msg =>
-        if (enforceSchema) { logWarning(msg) }
-        else { throw new IllegalArgumentException(msg) }
-      }
-    }
+    error.foreach(msg => if (options.enforceSchema) logWarning(msg) else throw new IllegalArgumentException(msg))
   }
-
 }

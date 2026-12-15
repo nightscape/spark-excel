@@ -43,13 +43,11 @@ $SPARK_HOME/bin/spark-shell --packages dev.mauch:spark-excel_<scala-binary-versi
 
 ## Features
 * This package allows querying Excel spreadsheets as [Spark DataFrames](https://spark.apache.org/docs/latest/sql-programming-guide.html).
-* From spark-excel [0.14.0](https://github.dev/mauch/spark-excel/releases/tag/v0.14.0) (August 24, 2021), there are two implementation of spark-excel
-    * Original Spark-Excel with Spark data source API 1.0
-    * Spark-Excel V2 with data source API V2.0+, which supports loading from multiple files, corrupted record handling and some improvement on handling data types.
-      See below for further details
-
-To use V2 implementation, just change your .format from `.format("dev.mauch.spark.excel")` to `.format("excel")`.
-See [below](#excel-api-based-on-datasourcev2) for some details
+* There are two formats. Both use the same implementation and accept the same options. They differ only in what `save` writes:
+    * `.format("excel")` writes a directory with one file per partition, like csv or parquet.
+      See [below](#excel-api-based-on-datasourcev2) for some details.
+    * `.format("dev.mauch.spark.excel")` writes a single file with the given name.
+      With `.mode("append")` it writes into the existing workbook.
 
 See the [changelog](CHANGELOG.md) for latest features, fixes etc.
 
@@ -64,20 +62,18 @@ import org.apache.spark.sql._
 
 val spark: SparkSession = ???
 val df = spark.read
-    .format("dev.mauch.spark.excel") // Or .format("excel") for V2 implementation
+    .format("dev.mauch.spark.excel") // Or .format("excel")
     .option("dataAddress", "'My Sheet'!B3:C35") // Optional, default: "A1"
-    .option("header", "true") // Required
-    .option("treatEmptyValuesAsNulls", "false") // Optional, default: true
-    .option("setErrorCellsToFallbackValues", "true") // Optional, default: false, where errors will be converted to null. If true, any ERROR cell values (e.g. #N/A) will be converted to the zero values of the column's data type.
+    .option("header", "true") // Optional, default: true
+    .option("useNullForErrorCells", "true") // Optional, default: false, where errors (e.g. #N/A) are read as their text into String columns and as null into most others. If true, they are always null.
     .option("usePlainNumberFormat", "false") // Optional, default: false. "true": format General/@-formatted cells without rounding and scientific notations; "all": every non-date numeric cell, regardless of its number format
     .option("inferSchema", "false") // Optional, default: false
-    .option("addColorColumns", "true") // Optional, default: false
     .option("timestampFormat", "MM-dd-yyyy HH:mm:ss") // Optional, default: yyyy-mm-dd hh:mm:ss[.fffffffff]
     .option("dateFormat", "yyyyMMdd") // Optional, default: yyyy-MM-dd
     .option("maxRowsInMemory", 20) // Optional, default None. If set, uses a streaming reader which can help with big files (will fail if used with xls format files)
     .option("maxByteArraySize", 2147483647) // Optional, default None. See https://poi.apache.org/apidocs/5.0/org/apache/poi/util/IOUtils.html#setByteArrayMaxOverride-int-
     .option("tempFileThreshold", 10000000) // Optional, default None. Number of bytes at which a zip entry is regarded as too large for holding in memory and the data is put in a temp file instead
-    .option("excerptSize", 10) // Optional, default: 10. If set and if schema inferred, number of rows to infer schema from
+    .option("excerptSize", 10) // Optional, default: all rows. If schema inferred, number of rows to infer schema from
     .option("workbookPassword", "pass") // Optional, default None. Requires unlimited strength JCE for older JVMs
     .schema(myCustomSchema) // Optional, default: Either inferred schema, or all columns are Strings
     .load("Worktime.xlsx")
@@ -92,18 +88,15 @@ import dev.mauch.spark.excel._
 
 val spark: SparkSession = ???
 val df = spark.read.excel(
-    header = true,  // Required
+    header = true,  // Optional, default: true
     dataAddress = "'My Sheet'!B3:C35", // Optional, default: "A1"
-    treatEmptyValuesAsNulls = false,  // Optional, default: true
-    setErrorCellsToFallbackValues = false, // Optional, default: false, where errors will be converted to null. If true, any ERROR cell values (e.g. #N/A) will be converted to the zero values of the column's data type.
     usePlainNumberFormat = false,  // Optional, default: false. true: format General/@-formatted cells without rounding and scientific notations; PlainNumberFormatMode.All: every non-date numeric cell, regardless of its number format
     inferSchema = false,  // Optional, default: false
-    addColorColumns = true,  // Optional, default: false
     timestampFormat = "MM-dd-yyyy HH:mm:ss",  // Optional, default: yyyy-mm-dd hh:mm:ss[.fffffffff]
     maxRowsInMemory = 20,  // Optional, default None. If set, uses a streaming reader which can help with big files (will fail if used with xls format files)
     maxByteArraySize = 2147483647,  // Optional, default None. See https://poi.apache.org/apidocs/5.0/org/apache/poi/util/IOUtils.html#setByteArrayMaxOverride-int-
     tempFileThreshold = 10000000, // Optional, default None. Number of bytes at which a zip entry is regarded as too large for holding in memory and the data is put in a temp file instead
-    excerptSize = 10,  // Optional, default: 10. If set and if schema inferred, number of rows to infer schema from
+    excerptSize = 10,  // Optional, default: all rows. If schema inferred, number of rows to infer schema from
     workbookPassword = "pass"  // Optional, default None. Requires unlimited strength JCE for older JVMs
 ).schema(myCustomSchema) // Optional, default: Either inferred schema, or all columns are Strings
  .load("Worktime.xlsx")
@@ -144,7 +137,7 @@ val peopleSchema = StructType(Array(
 
 val spark: SparkSession = ???
 val df = spark.read
-    .format("dev.mauch.spark.excel") // Or .format("excel") for V2 implementation
+    .format("dev.mauch.spark.excel") // Or .format("excel")
     .option("dataAddress", "'Info'!A1")
     .option("header", "true")
     .schema(peopleSchema)
@@ -157,11 +150,11 @@ import org.apache.spark.sql._
 
 val df: DataFrame = ???
 df.write
-  .format("dev.mauch.spark.excel") // Or .format("excel") for V2 implementation
+  .format("dev.mauch.spark.excel") // Or .format("excel")
   .option("dataAddress", "'My Sheet'!B3:C35")
   .option("header", "true")
-  .option("dateFormat", "yy-mmm-d") // Optional, default: yy-m-d h:mm
-  .option("timestampFormat", "mm-dd-yyyy hh:mm:ss") // Optional, default: yyyy-mm-dd hh:mm:ss.000
+  .option("dateFormat", "yy-mmm-d") // Optional, default: yyyy-MM-dd
+  .option("timestampFormat", "mm-dd-yyyy hh:mm:ss") // Optional, default: yyyy-MM-dd HH:mm:ss
   .mode("append") // Optional, default: overwrite.
   .save("Worktime2.xlsx")
 ```
@@ -198,7 +191,7 @@ Concerning the cell range following formats are supported:
 
 #### Handling of Empty Rows, implementation details
 
-An empty row in excel is defined as a row where all cells in this row do not contain any value. The default behavior is to skip empty rows. If you want to read such rows you need to set the option ``keepEmptyRows`` to ``true``. This is only possible if you do *not* use the streaming reader (``maxRowsInMemory`` is not set).
+An empty row in excel is defined as a row where all cells in this row do not contain any value. The default behavior is to skip empty rows. If you want to read such rows you need to set the option ``keepUndefinedRows`` to ``true``. This is only possible if you do *not* use the streaming reader (``maxRowsInMemory`` is not set).
 
 Technically excel xlsx files are zipped XML files. There an empty row could be represented in two ways (see issue #965 fro details:
 1. The row is not present in the XML at all (no `<row>` element for that row exists).
@@ -212,7 +205,7 @@ Prior PR #966 handled such cases differently:
 
 With PR #966 the handling of empty rows has been unified.
 
-Why does ``keepEmptyRows`` = ``true`` (currently) does not work for streaming reader? The streaming reader reads the defined `<row>` tags and just filters those that are basically empty. So we could detect missing rows (e.g. we read row 5, then 7, so we know that 6 is missing) and just add empty rows in between. Prerequisite is that the rows are ordered by their row number.
+Why does ``keepUndefinedRows`` = ``true`` (currently) does not work for streaming reader? The streaming reader reads the defined `<row>` tags and just filters those that are basically empty. So we could detect missing rows (e.g. we read row 5, then 7, so we know that 6 is missing) and just add empty rows in between. Prerequisite is that the rows are ordered by their row number.
 
 According to the [excel standard](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oe376/854bdd50-480a-4c15-a9da-4331176452e7), the row order is not defined, but it seems that in reality the elements are ordered:
 ```

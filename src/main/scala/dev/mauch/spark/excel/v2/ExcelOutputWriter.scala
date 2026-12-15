@@ -17,19 +17,15 @@
 package dev.mauch.spark.excel.v2
 
 import org.apache.hadoop.mapreduce.TaskAttemptContext
-import org.apache.spark.internal.Logging
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.execution.datasources.OutputWriter
 import org.apache.spark.sql.types.StructType
 
-class ExcelOutputWriter(_path: String, dataSchema: StructType, context: TaskAttemptContext, options: ExcelOptions)
-    extends OutputWriter
-    with Logging {
+class ExcelOutputWriter(val path: String, dataSchema: StructType, context: TaskAttemptContext, options: ExcelOptions)
+    extends OutputWriter {
 
-  val path: String = _path
-
-  private val gen = new ExcelGenerator(_path, dataSchema, context.getConfiguration, options)
-  if (options.header) { gen.writeHeaders() }
+  private val gen = new ExcelGenerator(path, dataSchema, context.getConfiguration, options)
+  if (options.header) gen.writeHeaders()
 
   override def write(row: InternalRow): Unit = gen.write(row)
 

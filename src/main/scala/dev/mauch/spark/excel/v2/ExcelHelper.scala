@@ -17,7 +17,7 @@
 package dev.mauch.spark.excel.v2
 
 import com.github.pjfanning.xlsx.StreamingReader
-import dev.mauch.spark.excel.PlainNumberFormatMode
+import dev.mauch.spark.excel.{PlainNumberFormat, PlainNumberFormatMode}
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.{FileSystem, Path}
 import org.apache.poi.hssf.usermodel.HSSFWorkbookFactory
@@ -28,40 +28,12 @@ import org.apache.poi.ss.util.{AreaReference, CellReference}
 import org.apache.poi.util.IOUtils
 import org.apache.poi.xssf.usermodel.XSSFWorkbookFactory
 
+import java.io.InputStream
 import java.math.BigDecimal
 import java.net.URI
-import java.text.{FieldPosition, Format, ParsePosition}
-import java.util.concurrent.atomic.AtomicBoolean
+import java.text.FieldPosition
 import scala.util.Try
 import scala.util.control.NonFatal
-
-/** A format that formats a double as a plain string without rounding and scientific notation. All other operations are
-  * unsupported.
-  * @see
-  *   [[org.apache.poi.ss.usermodel.ExcelGeneralNumberFormat]] and SSNFormat from
-  *   [[org.apache.poi.ss.usermodel.DataFormatter]] from Apache POI.
-  */
-object PlainNumberFormat extends Format {
-
-  override def format(number: AnyRef, toAppendTo: StringBuffer, pos: FieldPosition): StringBuffer = {
-    // Convert to BigDecimal for formatting
-    val bd = new BigDecimal(number.toString)
-
-    // Check if the number is an integer (scale == 0 after stripping trailing zeros)
-    val stripped = bd.stripTrailingZeros()
-    if (stripped.scale() <= 0) {
-      // It's an integer, format without decimal point
-      toAppendTo.append(stripped.toBigInteger().toString())
-    } else {
-      // It's not an integer, format the stripped value so no trailing zero from
-      // Double.toString's "d.0E-x" mantissa survives (0.0005 must not become "0.00050")
-      toAppendTo.append(stripped.toPlainString)
-    }
-  }
-
-  override def parseObject(source: String, pos: ParsePosition): AnyRef =
-    throw new UnsupportedOperationException()
-}
 
 /* Excel parsing and utility methods */
 class ExcelHelper private (options: ExcelOptions) {
@@ -76,9 +48,8 @@ class ExcelHelper private (options: ExcelOptions) {
       /* Overwrite ExcelGeneralNumberFormat with custom PlainNumberFormat. See
        * https://github.dev/mauch/spark-excel/issues/321
        */
-      val plainNumberFormat = PlainNumberFormat
-      r.addFormat("General", plainNumberFormat)
-      r.addFormat("@", plainNumberFormat)
+      r.addFormat("General", PlainNumberFormat)
+      r.addFormat("@", PlainNumberFormat)
     }
     r
   }
@@ -145,24 +116,12 @@ class ExcelHelper private (options: ExcelOptions) {
     */
   def getWorkbook(conf: Configuration, uri: URI): Workbook = {
     val ins = FileSystem.get(uri, conf).open(new Path(uri))
-    try {
-      options.maxRowsInMemory match {
-        case Some(maxRows) => {
-          val builder = StreamingReader.builder().rowCacheSize(maxRows)
-          options.workbookPassword match {
-            case Some(password) => builder.password(password)
-            case _ =>
-          }
-          builder.open(ins)
-        }
-        case _ => {
-          options.workbookPassword match {
-            case Some(password) => WorkbookFactory.create(ins, password)
-            case _ => WorkbookFactory.create(ins)
-          }
-        }
-      }
-    } finally ins.close()
+    options.maxRowsInMemory match {
+      case Some(maxRows) =>
+        try StreamingReader.builder().rowCacheSize(maxRows).password(options.workbookPassword.orNull).open(ins)
+        finally ins.close()
+      case None => ExcelHelper.readWorkbook(ins, options.workbookPassword)
+    }
   }
 
   /** Get cell-row iterator for excel file in given URI
@@ -176,15 +135,11 @@ class ExcelHelper private (options: ExcelOptions) {
     */
   def getSheetData(conf: Configuration, uri: URI): SheetData[Vector[Cell]] = {
     val workbook = getWorkbook(conf, uri)
-    val excelReader = DataLocator(options)
-    try {
-      val rowIter = excelReader.readFrom(workbook)
-      SheetData(rowIter, Seq(workbook))
-    } catch {
-      case NonFatal(t) => {
+    try SheetData(DataLocator(options).readFrom(workbook), Seq(workbook))
+    catch {
+      case NonFatal(t) =>
         workbook.close()
         throw t
-      }
     }
   }
 
@@ -199,49 +154,28 @@ class ExcelHelper private (options: ExcelOptions) {
     */
   def parseSheetData(conf: Configuration, uris: Seq[URI]): (SheetData[Vector[Cell]], Vector[String]) = {
     var sheetData = getSheetData(conf, uris.head)
-
-    val colNames = if (sheetData.rowIterator.isEmpty) {
-      Vector.empty
-    } else {
+    try {
       /* If the first file is empty, not checking further */
-      try {
-        /* Prepare field names */
-        val colNames =
-          if (options.header) {
-            /* Get column name from the first row */
-            val r = getColumnNames(sheetData.rowIterator.next)
-            sheetData = sheetData.modifyIterator(_.drop(options.ignoreAfterHeader))
-            r
-          } else {
-            /* Peek first row, then return back */
-            val headerRow = sheetData.rowIterator.next
-            val r = getColumnNames(headerRow)
-            sheetData = sheetData.modifyIterator(iter => Iterator(headerRow) ++ iter)
-            r
-          }
+      if (sheetData.rowIterator.isEmpty) (sheetData, Vector.empty)
+      else {
+        val firstRow = sheetData.rowIterator.next()
+        val colNames = getColumnNames(firstRow)
+        sheetData = sheetData.modifyIterator(rows =>
+          if (options.header) rows.drop(options.ignoreAfterHeader) else Iterator(firstRow) ++ rows
+        )
 
-        /* Other files also be utilized (lazily) for field types, reuse field name
-           from the first file */
-        val numberOfRowToIgnore = if (options.header) (options.ignoreAfterHeader + 1) else 0
-        sheetData = uris.tail.foldLeft(sheetData) { case (rs, path) =>
-          val newRows = getSheetData(conf, path).modifyIterator(_.drop(numberOfRowToIgnore))
-          rs.append(newRows)
+        /* The other files are only used for the field types */
+        val rowsToIgnore = if (options.header) options.ignoreAfterHeader + 1 else 0
+        uris.tail.foreach { uri =>
+          sheetData = sheetData.append(getSheetData(conf, uri).modifyIterator(_.drop(rowsToIgnore)))
         }
-
-        /* Limit numer of rows to be used for schema infering */
-        options.excerptSize.foreach { excerptSize =>
-          sheetData = sheetData.modifyIterator(_.take(excerptSize))
-        }
-
-        colNames
-      } catch {
-        case NonFatal(t) => {
-          sheetData.close()
-          throw t
-        }
+        (options.excerptSize.foldLeft(sheetData)((data, size) => data.modifyIterator(_.take(size))), colNames)
       }
+    } catch {
+      case NonFatal(t) =>
+        sheetData.close()
+        throw t
     }
-    (sheetData, colNames)
   }
 
   /** Get column name by list of cells (row)
@@ -252,42 +186,18 @@ class ExcelHelper private (options: ExcelOptions) {
     *   list of column names
     */
   def getColumnNames(firstRow: Vector[Cell]): Vector[String] = {
-
-    val rowNumColumn =
-      if (options.columnNameOfRowNumber.isDefined) Vector[String](options.columnNameOfRowNumber.get)
-      else Vector.empty[String]
-
     val dataColumns =
       if (options.header) {
-        val headerNames = firstRow.map(headerCellString)
-        val duplicates = {
-          val nonNullHeaderNames = headerNames.filter(_ != null)
-          nonNullHeaderNames.groupBy(identity).filter(_._2.size > 1).keySet
+        val names = firstRow.map(headerCellString)
+        val duplicates = names.diff(names.distinct).toSet
+        firstRow.zip(names).zipWithIndex.map { case ((cell, name), index) =>
+          if (cell.getCellType == CellType.ERROR || name.isEmpty) s"_c$index"
+          else if (duplicates.contains(name)) s"$name$index"
+          else name
         }
+      } else firstRow.indices.map(index => s"_c$index")
 
-        firstRow.zipWithIndex.map { case (cell, index) =>
-          val value = headerCellString(cell)
-          val cellType = cell.getCellType
-          if (
-            cellType == CellType.ERROR || cellType == CellType.BLANK ||
-            cellType == CellType._NONE || value.isEmpty
-          ) {
-            /* When there are empty strings or the, put the index as the suffix. */
-            s"_c$index"
-          } else if (duplicates.contains(value)) {
-            /* When there are duplicates, put the index as the suffix. */
-            s"$value$index"
-          } else { value }
-        }
-      } else {
-        firstRow.zipWithIndex.map { case (_, index) =>
-          /* Uses default column names, "_c#" where # is its position of fields when header option is disabled.
-           */
-          s"_c$index"
-        }
-      }
-
-    rowNumColumn ++ dataColumns
+    options.columnNameOfRowNumber.toVector ++ dataColumns
   }
 
   /** Get parsed range address from given ExcelOption
@@ -314,48 +224,22 @@ class ExcelHelper private (options: ExcelOptions) {
 
 object ExcelHelper {
 
-  private val configurationNeeded = new AtomicBoolean() // initializes with false
-  private val configurationIsDone = new AtomicBoolean() // initializes with false
+  /* WorkbookFactory does not reliably find its providers by itself. It keeps them in a list that is not thread-safe, so
+   * they are set here, where the JVM guarantees a single execution.
+   */
+  WorkbookFactory.removeProvider(classOf[HSSFWorkbookFactory])
+  WorkbookFactory.addProvider(new HSSFWorkbookFactory)
+  WorkbookFactory.removeProvider(classOf[XSSFWorkbookFactory])
+  WorkbookFactory.addProvider(new XSSFWorkbookFactory)
 
   def apply(options: ExcelOptions): ExcelHelper = {
-    configureProvidersOnce() // ExcelHelper ctor is private, so we guarantee that this is called!
-    options.maxByteArraySize.foreach { maxSize =>
-      IOUtils.setByteArrayMaxOverride(maxSize)
-    }
-    options.tempFileThreshold.foreach { threshold =>
-      ZipInputStreamZipEntrySource.setThresholdBytesForTempFiles(threshold)
-    }
+    options.maxByteArraySize.foreach(IOUtils.setByteArrayMaxOverride(_))
+    options.tempFileThreshold.foreach(ZipInputStreamZipEntrySource.setThresholdBytesForTempFiles(_))
     new ExcelHelper(options)
   }
 
-  def configureProvidersOnce(): Unit = {
-    /*  initially introduced for issue #480 (PR #513) later changed to cope with
-        threading issue described in PR #562
-
-        ensures that the WorkbookFactory is initialized with the two POI providers for
-        xls and xlsx. It seems that the default loading within WorkbookFactory doesn't
-        work as expected. This needs to be done only once, because the providers are stored
-        within a Singleton data structure.
-
-        To avoid multi-threading issue the initialization is done by the first thread and
-        all other threads running in parallel have to wait  until initialization is done.
-        Otherwise the Singleton gets manipulated while another thread accesses it.
-        This can lead to a java.util.ConcurrentModificationException exception while looping
-        over the Singleton (see code fragment
-        at org.apache.poi.ss.usermodel.WorkbookFactory.wp(WorkbookFactory.java:327).
-     */
-    if (!configurationIsDone.get()) {
-      if (!configurationNeeded.getAndSet(true)) {
-        WorkbookFactory.removeProvider(classOf[HSSFWorkbookFactory])
-        WorkbookFactory.addProvider(new HSSFWorkbookFactory)
-
-        WorkbookFactory.removeProvider(classOf[XSSFWorkbookFactory])
-        WorkbookFactory.addProvider(new XSSFWorkbookFactory)
-        configurationIsDone.set(true)
-      } else {
-        while (!configurationIsDone.get())
-          Thread.sleep(100)
-      }
-    }
-  }
+  /** Reads the whole workbook into memory and closes the stream. */
+  def readWorkbook(in: InputStream, password: Option[String] = None): Workbook =
+    try WorkbookFactory.create(in, password.orNull)
+    finally in.close()
 }
