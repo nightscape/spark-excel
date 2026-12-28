@@ -102,5 +102,38 @@ class DateCellReadSuite
         java.sql.Timestamp.valueOf(v)
       )
     }
+
+    test(s"formulas with a date format read like dates, maxRowsInMemory = $maxRowsInMemory") {
+      val dates = Seq(LocalDateTime.of(2024, 1, 31, 0, 0), LocalDateTime.of(2024, 2, 29, 12, 30))
+      val workbook = new XSSFWorkbook()
+      val style = workbook.createCellStyle()
+      style.setDataFormat(workbook.createDataFormat().getFormat("dd.mm.yyyy hh:mm"))
+      val sheet = workbook.createSheet()
+      dates.zipWithIndex.foreach { case (date, i) =>
+        val row = sheet.createRow(i)
+        val dateCell = row.createCell(0)
+        val formulaCell = row.createCell(1)
+        formulaCell.setCellFormula(s"A${i + 1}")
+        Seq(dateCell, formulaCell).foreach { cell =>
+          cell.setCellStyle(style)
+          cell.setCellValue(date)
+        }
+      }
+      val file = File.createTempFile("spark_excel_test_", ".xlsx")
+      val out = new FileOutputStream(file)
+      workbook.write(out)
+      out.close()
+
+      def read(inferSchema: Boolean) = {
+        val reader = spark.read.format("excel").option("header", false).option("inferSchema", inferSchema)
+        maxRowsInMemory.foldLeft(reader)(_.option("maxRowsInMemory", _)).load(file.getPath)
+      }
+
+      val inferred = read(inferSchema = true)
+      inferred.schema.map(_.dataType) should equal(Seq(TimestampType, TimestampType))
+      inferred.collect().map(_.get(1)).toSeq should equal(dates.map(java.sql.Timestamp.valueOf))
+
+      read(inferSchema = false).collect().map(_.get(1)).toSeq should equal(Seq("31.01.2024 00:00", "29.02.2024 12:30"))
+    }
   }
 }

@@ -38,6 +38,7 @@ For both:
 ### :bug: Bug Fixes
 - `excel`: text cells are read into Date and Timestamp columns, using `dateFormat` and `timestampFormat`. Before, they were always null.
 - `excel`: formula cells with a text result are read into Decimal columns, and formula errors are null there, as in Integer columns.
+- Formula cells with a date format are read like other date cells: as Timestamp with `inferSchema`, and as the displayed date into String columns. Before, they were numbers such as `45292.0`.
 - `excel`: timestamps from 1900 to 1969 with fractions of a second can be written
 - `excel`: `enforceSchema=false` works when only some of the columns are selected
 - `dev.mauch.spark.excel`: the existing file is kept if the computation of the new rows fails

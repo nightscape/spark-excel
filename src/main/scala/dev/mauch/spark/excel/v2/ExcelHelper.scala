@@ -54,6 +54,13 @@ class ExcelHelper private (options: ExcelOptions) {
     r
   }
 
+  /* Formats the cached result of a formula like a cell that contains the result itself */
+  private lazy val formulaResultFormatter = {
+    val r = new DataFormatter()
+    r.setUseCachedValuesForFormulaCells(true)
+    r
+  }
+
   /** Cell string value extractor, which handle difference cell type
     *
     * @param cell
@@ -72,6 +79,7 @@ class ExcelHelper private (options: ExcelOptions) {
          */
         case CellType.ERROR => FormulaError.forInt(cell.getErrorCellValue).getString
         case CellType.STRING => cell.getStringCellValue
+        case CellType.NUMERIC if DateUtil.isCellDateFormatted(cell) => formulaResultFormatter.formatCellValue(cell)
         case CellType.NUMERIC if renderPlainNumber(cell) => plainNumberString(cell)
         case CellType.NUMERIC => cell.getNumericCellValue.toString
 
