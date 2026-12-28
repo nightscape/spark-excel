@@ -88,20 +88,23 @@ class ExcelInferSchema(options: ExcelOptions) extends Serializable {
     compatibleType(typeSoFar, typeElemInfer).getOrElse(DoubleType)
   }
 
+  /** Infer type of a cell that contains a number, or a formula with a number as its result */
+  private def inferTypeOfNumericCell(typeSoFar: DataType, field: Cell): DataType =
+    if (DateUtil.isCellDateFormatted(field)) TimestampType
+    else inferTypeOfDoubleValue(typeSoFar, field.getNumericCellValue)
+
   /** Infer type of Cell field */
   private def inferField(typeSoFar: DataType, field: Cell): DataType = {
     val typeElemInfer = field.getCellType match {
       case CellType.FORMULA =>
         field.getCachedFormulaResultType match {
           case CellType.STRING => inferTypeOfStringValue(typeSoFar, field.getStringCellValue)
-          case CellType.NUMERIC => inferTypeOfDoubleValue(typeSoFar, field.getNumericCellValue)
+          case CellType.NUMERIC => inferTypeOfNumericCell(typeSoFar, field)
           case _ => NullType
         }
       case CellType.BLANK | CellType.ERROR | CellType._NONE => NullType
       case CellType.BOOLEAN => BooleanType
-      case CellType.NUMERIC =>
-        if (DateUtil.isCellDateFormatted(field)) TimestampType
-        else inferTypeOfDoubleValue(typeSoFar, field.getNumericCellValue)
+      case CellType.NUMERIC => inferTypeOfNumericCell(typeSoFar, field)
       case CellType.STRING => inferTypeOfStringValue(typeSoFar, field.getStringCellValue)
     }
 
